@@ -64,7 +64,7 @@ def test_waiting_touch_boundary_request_survives_inconclusive_target_with_origin
 
 def test_real_c1_late_valid_vote_spacing_requires_ten_second_window():
     sampler, backend, _ = sampler_fixture()
-    # C1 原始有效票 token102/147/148；只复现首次新请求，不外推改变输入后的画面。
+    # 沿用 C1 的三次按键间隔，方向刷新由夹具合成，仅验证投票窗口。
     for token, at in ((102, 14.026819), (147, 22.428532), (148, 22.591564)):
         while sampler.last_fresh_at is not None and sampler.last_fresh_at + .2 < at:
             blank_target(sampler, sampler.last_fresh_at + .2, 10000 + sampler.last_sequence)

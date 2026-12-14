@@ -1,7 +1,9 @@
+from collections import deque
 from dataclasses import replace
 from types import SimpleNamespace
 import threading
 
+import numpy as np
 import pytest
 
 from agent.realtime.native_feedback_ticket import FeedbackTicketStream
@@ -30,7 +32,11 @@ def fixture(initial_step=45):
     return backend, stream, state, sampler, requests
 
 
-def observe(stream, sampler, token, at, direction=TimingFeedback.SLOW, *, intentional=False, reused=False):
+def observe(stream, sampler, token, at, direction=TimingFeedback.SLOW, *, intentional=False, reused=False,
+            refreshed=False):
+    # 只有模拟独立刷新时才插入新鲜空帧，换键本身不证明方向已消失。
+    if refreshed and not reused:
+        sample_frame(sampler, sampler.last_sequence + 1, at - .02, at - .01)
     receipt = dict(action_token=token, planned_engine_s=at, action_kind="tap", command="d",
         feedback_single_tap=not intentional, feedback_identity_trusted=True,
         intentional_random_great=intentional)
@@ -41,7 +47,7 @@ def observe(stream, sampler, token, at, direction=TimingFeedback.SLOW, *, intent
     now = at + .055
     if due is not None:
         sampler.capture_requested(due)
-    fresh = sampler.fresh(dict(sequence=token, request_s=at + .03,
+    fresh = sampler.fresh(dict(sequence=sampler.last_sequence + 1, request_s=at + .03,
         first_done_observed_s=at + .05, reused=reused), now)
     if fresh:
         sampler.observe_frame(_feedback_image(direction), now)
@@ -54,7 +60,7 @@ def test_three_executed_ordinary_keys_request_without_perfect_and_then_new_keys_
     delta = initial_step if delta > 0 else -initial_step
     backend, stream, state, sampler, requests = fixture(initial_step)
     for token in range(1, 4):
-        observe(stream, sampler, token, token * .1, direction)
+        observe(stream, sampler, token, token * .1, direction, refreshed=True)
     assert [r[0] for r in requests] == [delta]
     assert requests[0][2]["ordinary_action_tokens"] == (1, 2, 3)
     state[0] = NativePhaseStatus("simple", 1, state="applied", owner="feedback",
@@ -63,18 +69,18 @@ def test_three_executed_ordinary_keys_request_without_perfect_and_then_new_keys_
         event_cursor=1)
     sampler.refresh_phase_status(.4)
     for token in range(4, 7):
-        observe(stream, sampler, token, token * .1, direction)
+        observe(stream, sampler, token, token * .1, direction, refreshed=True)
     assert [r[0] for r in requests] == [delta, 30. if delta > 0 else -30.]
     assert requests[1][2]["ordinary_action_tokens"] == (4, 5, 6)
 
 
-def test_first_anomaly_increases_subsequent_key_sampling_not_repolling_same_token():
+def test_first_anomaly_keeps_uniform_sampling_without_repolling_same_token():
     _, stream, _, sampler, requests = fixture()
     observe(stream, sampler, 1, .1)
-    assert sampler._single_tap_burst
+    assert not sampler._single_tap_burst
     assert sampler.capture_due(.16) is None
     assert sampler.summary["direction_votes"] == 1
-    assert observe(stream, sampler, 2, .2) is not None
+    assert observe(stream, sampler, 2, .2, refreshed=True) is not None
     assert sampler.summary["direction_votes"] == 2
     assert not requests
 
@@ -98,9 +104,9 @@ def test_mixed_direction_restarts_three_key_trend():
     _, stream, _, sampler, requests = fixture()
     for token, direction in enumerate([TimingFeedback.SLOW, TimingFeedback.SLOW,
         TimingFeedback.FAST, TimingFeedback.SLOW, TimingFeedback.SLOW], 1):
-        observe(stream, sampler, token, token * .1, direction)
+        observe(stream, sampler, token, token * .1, direction, refreshed=True)
     assert not requests
-    observe(stream, sampler, 6, .6)
+    observe(stream, sampler, 6, .6, refreshed=True)
     assert [r[0] for r in requests] == [-45.]
     assert requests[0][2]["ordinary_action_tokens"] == (4, 5, 6)
 
@@ -148,7 +154,7 @@ def test_observer_real_backend_mailbox_requires_three_executed_tokens_and_large_
     assert not backend.request_future_phase(-45, .1, ordinary_action_tokens=(1, 2, 3))
     assert backend._phase_request_rejection_reason == "ordinary-single-tap-not-executed"
     for token in range(1, 4):
-        observe(backend._feedback_tickets, sampler, token, token * .1)
+        observe(backend._feedback_tickets, sampler, token, token * .1, refreshed=True)
     assert backend._phase_slot[3] == -45
     assert backend.phase_status_snapshot().feedback_source == "ordinary-single-tap"
     assert not calls
@@ -189,11 +195,14 @@ def test_random_great_guard_preserves_previous_votes_and_next_valid_vote_complet
     stream = FeedbackTicketStream("simple", random_great_feedback_guard_enabled=True)
     sampler.backend.feedback_observation_snapshot = stream.snapshot
     observe(stream, sampler, 1, .1)
-    observe(stream, sampler, 2, .2)
+    observe(stream, sampler, 2, .2, refreshed=True)
     assert sampler.summary["direction_votes"] == 2
     observe(stream, sampler, 3, .3, intentional=True)
     observe(stream, sampler, 4, .4)
-    observe(stream, sampler, 5, .599999)
+    # 在保护期最后一微秒只送回执，避免虚构与下一键重叠的判定画面。
+    sample_frame(sampler, sampler.last_sequence + 1, .54, .55)
+    execute_ticket(stream, 5, .599999)
+    assert stream.snapshot().ticket is None
     assert sampler.summary["direction_votes"] == 2
     assert not requests
     observe(stream, sampler, 6, .6)
@@ -243,12 +252,13 @@ def cpp_three_vote_request(direction, initial_step=45, uncertainty_ms=.5):
     for receipt in receipts:
         receipt = dict(receipt, **chain.bind_receipt(receipt), feedback_single_tap=True)
         at = receipt["planned_engine_s"]
+        sample_frame(sampler, sampler.last_sequence + 1, at - .02, at - .01)
         backend._feedback_tickets.publish_receipts([receipt], final_chunk=True)
         backend._feedback_tickets.observe_commit([receipt], at, 1, 0.,
             execution_engine_s=at, execution_engine_uncertainty_ms=0.)
         sampler.capture_due(at + .001)
         now = at + .055
-        assert sampler.fresh(dict(sequence=receipt["action_token"], request_s=at + .03,
+        assert sampler.fresh(dict(sequence=sampler.last_sequence + 1, request_s=at + .03,
             first_done_observed_s=at + .05, reused=False), now)
         sampler.observe_frame(_feedback_image(direction), now)
     assert sampler.summary["accepted_requests"] == 1
@@ -323,3 +333,348 @@ def test_feedback_clock_tolerance_keeps_receipt_and_touch_guards(guard):
         assert backend.phase_status_snapshot().state == (
             "waiting-touch-boundary" if guard == "hold" else "waiting-execution-receipts")
         assert backend._phase_slot[-1] == expiry
+
+
+def execute_ticket(stream, token, at):
+    receipt = dict(action_token=token, planned_engine_s=at, action_kind='tap', command='d',
+        feedback_single_tap=True, feedback_identity_trusted=True)
+    stream.publish_receipts([receipt], final_chunk=True)
+    stream.observe_commit([receipt], at, 1, 0., device_actual_s=at, execution_engine_s=at,
+        execution_engine_uncertainty_ms=0.)
+
+
+def sample_frame(sampler, sequence, request, now, direction=None, *, reused=False):
+    if sampler.fresh(dict(sequence=sequence, request_s=request,
+            first_done_observed_s=now, reused=reused), now):
+        sampler.observe_frame(_feedback_image(direction), now)
+
+
+def test_all_independent_keys_are_selected_before_first_anomaly():
+    _, stream, _, sampler, _ = fixture()
+    sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category='PERFECT'))
+    for token, at in enumerate((1., 1.08, 1.16), 1):
+        assert observe(stream, sampler, token, at) is not None
+    assert not sampler._single_tap_burst
+    assert sampler.summary['direction_votes'] == 0
+
+
+def test_expired_selection_does_not_block_next_independent_key():
+    _, stream, _, sampler, _ = fixture()
+    execute_ticket(stream, 1, 1.)
+    assert sampler.capture_due(1.201) is None
+    execute_ticket(stream, 2, 1.22)
+    assert sampler.capture_due(1.221) == pytest.approx(1.245)
+
+
+def test_early_and_reused_frames_preserve_due_and_inflight_post():
+    _, stream, _, sampler, _ = fixture()
+    execute_ticket(stream, 1, 1.)
+    due = sampler.capture_due(1.001)
+    sample_frame(sampler, 1, 1.01, 1.02)
+    assert sampler.capture_due(1.02) == due
+    sampler.capture_requested(due)
+    sample_frame(sampler, 1, 1.01, 1.04, reused=True)
+    assert sampler.capture_due(1.04) == pytest.approx(due + .03)
+    assert not sampler.capture_request_due(1.06)
+
+
+@pytest.mark.parametrize('next_lower, expected', [(1.082, 1.065), (1.2, 1.077)])
+def test_blank_retry_uses_remaining_window_without_losing_late_wide_window(next_lower, expected):
+    _, stream, _, sampler, _ = fixture()
+    execute_ticket(stream, 1, 1.)
+    snapshot = stream.snapshot()
+    sampler.backend.feedback_observation_snapshot = lambda: replace(snapshot,
+        next_judgement_lower_s=next_lower)
+    assert sampler.capture_due(1.001) == pytest.approx(1.025)
+    sampler.capture_requested(1.035)
+    sample_frame(sampler, 1, 1.035, 1.047)
+    assert sampler.capture_due(1.047) == pytest.approx(expected)
+    assert not sampler.capture_request_due(expected - .0001)
+    assert sampler.capture_request_due(expected)
+    sampler.capture_requested(expected)
+    sample_frame(sampler, 2, expected, expected + .012, TimingFeedback.SLOW)
+    assert sampler.summary['direction_votes'] == 1
+    assert sampler.capture_due(expected + .013) is None
+
+
+def test_successful_posts_are_bounded_across_tokens_and_failed_post_costs_nothing():
+    _, stream, _, sampler, _ = fixture()
+    execute_ticket(stream, 1, 1.)
+    sampler.capture_due(1.001)
+    assert sampler.capture_request_due(1.025)
+    assert sampler.capture_request_due(1.026)
+    sampler.capture_requested(1.026)
+    sample_frame(sampler, 1, 1.026, 1.038, TimingFeedback.SLOW)
+    execute_ticket(stream, 2, 1.03)
+    assert sampler.capture_due(1.039) >= 1.056
+    assert not sampler.capture_request_due(1.055)
+    sampler.capture_requested(1.056)
+    sample_frame(sampler, 2, 1.056, 1.068)
+    due = sampler.capture_due(1.068)
+    sampler.capture_requested(due)
+    # 无效图不增加有效空白次数，但两次成功 post 后仍不能透支第三次。
+    sample_frame(sampler, 3, due, due + .081)
+    assert not sampler.capture_request_due(due + .09)
+    assert sampler.capture_due(due + .09) is None
+
+
+def test_old_base_blank_does_not_cancel_newer_prefetch_or_consume_retry():
+    _, stream, _, sampler, _ = fixture()
+    execute_ticket(stream, 1, 1.)
+    sampler.capture_due(1.001)
+    sampler.capture_requested(1.04)
+    sample_frame(sampler, 1, 1.026, 1.045)
+    assert sampler._target_prefetched
+    assert not sampler._target_blank
+    assert sampler.capture_due(1.045) == pytest.approx(1.07)
+    sample_frame(sampler, 2, 1.04, 1.052)
+    assert sampler._target_blank
+    assert not sampler._target_prefetched
+    assert sampler.summary['ordinary_targets_valid_frame_1'] == 1
+    assert sampler.summary['ordinary_targets_valid_frame_2'] == 0
+
+
+def test_failed_inflight_expires_at_existing_frame_age_and_does_not_block_new_key():
+    _, stream, _, sampler, _ = fixture()
+    execute_ticket(stream, 1, 1.)
+    sampler.capture_due(1.001)
+    sampler.capture_requested(1.026)
+    execute_ticket(stream, 2, 1.08)
+    sample_frame(sampler, 1, 1., 1.10, reused=True)
+    sampler.capture_due(1.105)
+    assert sampler._target.action_token == 1
+    assert not sampler.capture_request_due(1.105)
+    assert sampler.capture_due(1.107) == pytest.approx(1.107)
+    assert sampler._target.action_token == 2
+    assert sampler.capture_request_due(1.107)
+    assert sampler.summary['ordinary_capture_timeouts'] == 1
+
+
+@pytest.mark.parametrize('problem', ['early', 'ttl', 'successor', 'earlier-successor', 'age'])
+def test_sampling_coverage_does_not_relax_frame_attribution_boundaries(problem):
+    _, stream, _, sampler, requests = fixture()
+    execute_ticket(stream, 1, 1.)
+    sampler.capture_due(1.001)
+    sampler.capture_requested(1.026)
+    request, upper, now = 1.03, 1.045, 1.046
+    if problem == 'early':
+        request = 1.024999
+    elif problem == 'ttl':
+        request, upper, now = 1.19, 1.201, 1.202
+    elif problem == 'age':
+        now = request + .080001
+    else:
+        execute_ticket(stream, 2, 1.04)
+        if problem == 'earlier-successor':
+            execute_ticket(stream, 3, 1.08)
+    if sampler.fresh(dict(sequence=1, request_s=request, first_done_observed_s=upper,
+            reused=False), now):
+        sampler.observe_frame(_feedback_image(TimingFeedback.SLOW), now)
+    assert sampler.summary['direction_votes'] == 0
+    assert sampler.summary['ordinary_targets_valid_frame_1'] == 0
+    assert not requests
+
+
+def test_completed_old_target_frame_is_consumed_before_newer_ticket_selection():
+    _, stream, _, sampler, _ = fixture()
+    execute_ticket(stream, 1, 1.)
+    sampler.capture_due(1.001)
+    sampler.capture_requested(1.026)
+    execute_ticket(stream, 2, 1.08)
+    # 与engine相同：ready图优先消费，不先调用capture_due用当前时刻丢票。
+    assert sampler.fresh(dict(sequence=1, request_s=1.03,
+        first_done_observed_s=1.06, reused=False), 1.10)
+    sampler.observe_frame(_feedback_image(TimingFeedback.SLOW), 1.10)
+    assert sampler.summary['direction_votes'] == 1
+    assert sampler.capture_due(1.101) == pytest.approx(1.105)
+    assert sampler._target.action_token == 2
+
+
+def test_first_and_second_valid_frame_counters_survive_ring_truncation():
+    _, stream, _, sampler, _ = fixture()
+    sampler.SNIFF_CAPACITY = 1
+    sampler.sniff_records = deque(maxlen=1)
+    execute_ticket(stream, 1, 1.)
+    sampler.capture_due(1.001)
+    sampler.capture_requested(1.026)
+    sample_frame(sampler, 1, 1.026, 1.038)
+    sampler.capture_requested(sampler.capture_due(1.038))
+    sample_frame(sampler, 2, 1.068, 1.08, TimingFeedback.SLOW)
+    assert sampler.summary['ordinary_targets_valid_frame_1'] == 1
+    assert sampler.summary['ordinary_targets_valid_frame_2'] == 1
+    assert sampler.summary['ordinary_capture_posts'] == 2
+    assert len(sampler.sniff_records) == 1
+    assert sampler.sniff_dropped == 1
+    assert sampler.sniff_report()['dropped'] == 1
+    assert sampler.sniff_report()['ordinary_single_tap']['sampling_policy'] == 'independent-token'
+    assert not sampler.sniff_report()['ordinary_single_tap']['burst']
+
+
+def test_no_consumed_frame_does_not_prove_prefetch_failed_after_80ms():
+    _, stream, _, sampler, _ = fixture()
+    execute_ticket(stream, 1, 1.)
+    sampler.capture_due(1.001)
+    sampler.capture_requested(1.026)
+    execute_ticket(stream, 2, 1.10)
+    sampler.capture_due(1.13)
+    assert sampler._target.action_token == 1
+    assert sampler._target_prefetched
+    assert not sampler.capture_request_due(1.13)
+    assert sampler.fresh(dict(sequence=1, request_s=1.06,
+        first_done_observed_s=1.08, reused=False), 1.13)
+    sampler.observe_frame(_feedback_image(TimingFeedback.SLOW), 1.13)
+    assert sampler.summary['direction_votes'] == 1
+    assert sampler.summary['ordinary_capture_timeouts'] == 0
+
+
+def test_two_blank_frames_do_not_block_next_three_independent_slow_keys():
+    _, stream, _, sampler, requests = fixture()
+    execute_ticket(stream, 1, 1.)
+    assert sampler.capture_due(1.001) == pytest.approx(1.025)
+    sampler.capture_requested(1.026)
+    sample_frame(sampler, 1, 1.026, 1.038)
+    retry = sampler.capture_due(1.038)
+    assert retry == pytest.approx(1.068)
+    assert sampler.capture_request_due(retry)
+    sampler.capture_requested(retry)
+    sample_frame(sampler, 2, retry, retry + .012)
+    assert sampler._target is None
+    assert sampler.summary['direction_votes'] == 0
+    assert not requests
+    for token, at in enumerate((1.120, 1.370, 1.620), 2):
+        if token > 2:
+            sample_frame(sampler, sampler.last_sequence + 1, at - .02, at - .01)
+        execute_ticket(stream, token, at)
+        assert sampler.capture_due(at + .001) == pytest.approx(at + .025)
+        assert sampler.capture_request_due(at + .026)
+        sampler.capture_requested(at + .026)
+        sample_frame(sampler, sampler.last_sequence + 1, at + .026, at + .038, TimingFeedback.SLOW)
+    assert len(requests) == 1
+    assert requests[0][0] == -45.
+    assert requests[0][2]['ordinary_action_tokens'] == (2, 3, 4)
+
+
+def sample_pixels(sampler, request, upper, *, slow=0, fast=0, reused=False, sequence=None, now=None):
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    roi = np.zeros((42 * 140, 3), dtype=np.uint8)
+    roi[:slow] = (0, 140, 255)
+    roi[slow:slow + fast] = (255, 180, 0)
+    image[514:556, 570:710] = roi.reshape(42, 140, 3)
+    now = upper if now is None else now
+    if sampler.fresh(dict(sequence=sampler.last_sequence + 1 if sequence is None else sequence,
+            request_s=request, first_done_observed_s=upper, reused=reused), now):
+        sampler.observe_frame(image, now)
+
+
+@pytest.mark.parametrize('direction', list(TimingFeedback))
+def test_persistent_direction_across_three_tokens_is_only_one_vote(direction):
+    _, stream, _, sampler, requests = fixture()
+    for token, at in enumerate((1., 1.15, 1.30), 1):
+        observe(stream, sampler, token, at, direction)
+    assert sampler.summary['direction_votes'] == 1
+    assert sampler.ignored_reasons['ordinary-direction-display-not-refreshed'] == 2
+    assert sampler.summary['ordinary_direction_displays'] == 1
+    assert not requests
+
+
+@pytest.mark.parametrize('direction', list(TimingFeedback))
+def test_ordered_background_frame_immediately_rearms_same_direction(direction):
+    _, stream, _, sampler, _ = fixture()
+    observe(stream, sampler, 1, 1., direction)
+    # 真实背景并非全黑；归档空帧常有约268个FAST像素。
+    sample_pixels(sampler, 1.06, 1.07, fast=268)
+    observe(stream, sampler, 2, 1.08, direction)
+    assert sampler.summary['direction_votes'] == 2
+    assert sampler.summary['ordinary_direction_display_cleared'] == 1
+
+
+def test_direction_reversal_is_a_new_display_and_restarts_trend():
+    _, stream, _, sampler, requests = fixture()
+    for token, direction in enumerate((TimingFeedback.SLOW, TimingFeedback.FAST, TimingFeedback.SLOW), 1):
+        observe(stream, sampler, token, token * .15, direction)
+    assert sampler.summary['direction_votes'] == 3
+    assert [vote[1] for vote in sampler.votes] == [3]
+    assert not requests
+
+
+@pytest.mark.parametrize('problem', ['reused', 'sequence', 'age', 'overlap'])
+def test_invalid_or_overlapping_blank_cannot_rearm_direction(problem):
+    _, stream, _, sampler, _ = fixture()
+    observe(stream, sampler, 1, 1.)
+    sample_pixels(sampler, 1.049 if problem == 'overlap' else 1.06, 1.07,
+        reused=problem == 'reused', sequence=sampler.last_sequence if problem == 'sequence' else None,
+        now=1.141 if problem == 'age' else None)
+    observe(stream, sampler, 2, 1.15)
+    assert sampler.summary['direction_votes'] == 1
+
+
+@pytest.mark.parametrize('slow,fast', [(401, 0), (599, 0), (600, 600), (401, 1200)])
+def test_weak_mixed_or_overlapping_colour_does_not_rearm_previous_direction(slow, fast):
+    _, stream, _, sampler, _ = fixture()
+    observe(stream, sampler, 1, 1.)
+    sample_pixels(sampler, 1.06, 1.07, slow=slow, fast=fast)
+    observe(stream, sampler, 2, 1.15)
+    assert sampler.summary['direction_votes'] == 1
+
+
+@pytest.mark.parametrize('background', [268, 400, 493, 599])
+def test_subthreshold_background_alone_does_not_block_first_real_fast(background):
+    _, stream, _, sampler, _ = fixture()
+    sample_pixels(sampler, .95, .96, fast=background)
+    observe(stream, sampler, 1, 1., TimingFeedback.FAST)
+    assert sampler.summary['direction_votes'] == 1
+
+
+@pytest.mark.parametrize('source', ['no-ticket', 'not-great', 'early', 'intentional'])
+def test_excluded_highlight_cannot_be_reassigned_to_later_token(source):
+    _, stream, _, sampler, requests = fixture()
+    if source == 'no-ticket':
+        sample_pixels(sampler, 1.03, 1.05, slow=1800)
+    elif source == 'early':
+        execute_ticket(stream, 1, 1.)
+        sampler.capture_due(1.001)
+        sample_pixels(sampler, 1.01, 1.02, slow=1800)
+    else:
+        if source == 'not-great':
+            sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category='PERFECT'))
+        observe(stream, sampler, 1, 1., intentional=source == 'intentional')
+    sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category='GREAT'))
+    observe(stream, sampler, 2, 1.15)
+    assert sampler.summary['direction_votes'] == 0
+    assert not requests
+
+
+def test_display_lifetime_is_from_last_fresh_capture_upper_not_first_vote():
+    _, stream, _, sampler, _ = fixture()
+    observe(stream, sampler, 1, 1.)
+    for request in (1.4, 1.8, 2.1):
+        sample_pixels(sampler, request, request + .02, slow=1800)
+    observe(stream, sampler, 2, 2.2)
+    assert sampler.summary['direction_votes'] == 1
+    # 无图间隔本身不解锁；下一张图下界必须越过最后可见上界的一秒寿命。
+    observe(stream, sampler, 3, 3.221)
+    assert sampler.summary['direction_votes'] == 2
+    assert any(row.get('reason') == 'display-lifetime-elapsed' for row in sampler.events)
+
+
+@pytest.mark.parametrize('boundary', ['sampling-gap', 'phase-slot', 'request-rejected'])
+def test_trend_reset_does_not_turn_existing_direction_into_new_display(boundary):
+    _, stream, state, sampler, _ = fixture()
+    observe(stream, sampler, 1, 1.)
+    at = 1.7 if boundary == 'sampling-gap' else 1.15
+    if boundary == 'phase-slot':
+        state[0] = replace(state[0], request_sequence=1, state='revoked', event_cursor=1)
+        sampler.refresh_phase_status(1.1)
+    elif boundary == 'request-rejected':
+        sampler._reset_observation_epoch(1.1, 'request-not-accepted')
+    observe(stream, sampler, 2, at)
+    assert sampler.summary['direction_votes'] == 1
+
+
+def test_weak_frames_keep_existing_display_alive_without_manufacturing_refresh():
+    _, stream, _, sampler, _ = fixture()
+    observe(stream, sampler, 1, 1., TimingFeedback.FAST)
+    for request in (1.4, 1.8, 2.1):
+        sample_pixels(sampler, request, request + .02, fast=493)
+    observe(stream, sampler, 2, 2.2, TimingFeedback.FAST)
+    assert sampler.summary['direction_votes'] == 1

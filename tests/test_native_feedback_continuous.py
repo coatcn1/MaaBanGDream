@@ -11,7 +11,7 @@ from test_native_feedback_events import sampler_fixture, frame
 
 @pytest.mark.parametrize("direction,step", [(TimingFeedback.FAST, 30), (TimingFeedback.SLOW, -30)])
 @pytest.mark.skipif(not native_engine.available(), reason="Native 未构建")
-def test_three_applied_steps_need_new_effect_sources_but_no_blank(direction, step):
+def test_three_applied_steps_need_refreshed_directions_and_new_effect_sources(direction, step):
     sampler, backend, _ = sampler_fixture()
     session = native_engine.playback_session(publish=lambda chunk: True,
         request_reset=lambda: True, clock=lambda: 0.)
