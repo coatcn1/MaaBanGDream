@@ -359,27 +359,38 @@ def _room_type_templates() -> dict[str, np.ndarray | None]:
     return _ROOM_TYPE_TEMPLATES
 
 
-def classify_room_type(image: np.ndarray, *, threshold: float = 0.72) -> str | None:
-    """用两张房型卡模板判断当前居中的是「活动歌曲房间」还是「自由选歌房间」。
+# 相对居中卡左上角的中文房名和底部英文房名，均避开每期变化的歌曲封面。
+_ROOM_LABEL_BOXES = ((70, 89, 192, 34), (37, 341, 218, 36))
+_ROOM_CARD_PADDING = 8
 
-    房间选择页只有两张卡，居中卡是原始尺寸、两侧卡缩小并部分遮挡，所以对整帧
-    同时匹配两张**居中尺寸**的模板，取分数更高且超过阈值者；否则视为尚未稳定
-    （轮播动画中途）返回 None，由调用方重试。
-    """
-    if not isinstance(image, np.ndarray) or image.ndim != 3:
+
+def classify_room_type(image: np.ndarray, *, threshold: float = 0.88) -> str | None:
+    """仅接受居中、两处固定文字同时匹配且房型唯一的卡片。"""
+    if (not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3)
+            or image.dtype != np.uint8):
         return None
-    best: str | None = None
-    best_score = threshold
-    for name, template in _room_type_templates().items():
-        if template is None or template.shape[0] > image.shape[0] or template.shape[1] > image.shape[1]:
-            continue
-        result = cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED)
-        _, score, _, _ = cv2.minMaxLoc(result)
-        if score > best_score:
-            best, best_score = name, score
-    if best is None:
-        return None
-    return "activity" if best == "room_type_activity" else "free"
+    templates = _room_type_templates()
+    pad = _ROOM_CARD_PADDING
+    matches = []
+    for room_type in ROOM_TYPE_INDEX:
+        name = f"room_type_{room_type}"
+        template = templates.get(name)
+        if template is None or template.shape != (405, 310, 3):
+            return None
+        left, top = TEMPLATE_POSITIONS[name]
+        scores = []
+        for x, y, w, h in _ROOM_LABEL_BOXES:
+            label = template[y:y + h, x:x + w]
+            u, v = left + x, top + y
+            search = image[v - pad:v + h + pad, u - pad:u + w + pad]
+            # 归一化相关性对整体变暗不敏感，要求固定文字区域仍有足够的亮度。
+            if search.mean() < 0.70 * label.mean():
+                return None
+            scores.append(cv2.matchTemplate(search, label, cv2.TM_CCOEFF_NORMED))
+        # 两处文字必须在同一偏移上达标，避免轮播过渡时拼出一张卡。
+        if np.minimum(*scores).max() >= threshold:
+            matches.append(room_type)
+    return matches[0] if len(matches) == 1 else None
 
 
 class VersusLiveFlow:
@@ -699,6 +710,12 @@ class VersusLiveFlow:
             raise RuntimeError("未识别竞演房间选择页")
         return image
 
+    def _selected_room_type(self, image: np.ndarray) -> str | None:
+        if (not self.visible(image, "room_search")
+                or self.visible(image, "room_match_wait", ROOM_MATCH_POPUP_THRESHOLD)):
+            return None
+        return classify_room_type(image)
+
     def select_room_type(self) -> None:
         """房间选择页选好房型卡后点右下「确定」入房。
 
@@ -711,42 +728,27 @@ class VersusLiveFlow:
         target = str(self.settings["room_type"])
         if target not in ROOM_TYPE_INDEX:
             raise ValueError(f"不支持的竞演房型：{target}")
-        actual = classify_room_type(image)
+        actual = self._selected_room_type(image)
         print(
             "VersusLive select_room reached_selection "
             f"target={target} actual={actual or 'unknown'} "
             f"elapsed={time.monotonic() - started:.2f}s",
             flush=True,
         )
-        # activity 与 free 是轮播的两个端点：朝目标端点方向滑，未到位就同向重复，
-        # 不先反向绕路；未知居中卡时朝目标端点滑一次，再由下一帧判向。
+        # 只有两个端点。转场或遮挡时先等新画面，不按未知房型盲滑。
         swipes = 0
         for _ in range(4):
             if actual == target:
                 break
-            if target == "activity":
-                start, end, duration = (250, 360), (1050, 360), 500
-            elif target == "free":
-                start, end, duration = (1050, 360), (250, 360), 500
-            elif actual in ROOM_TYPE_INDEX:
-                moving_right = (
-                    ROOM_TYPE_INDEX[target] > ROOM_TYPE_INDEX[actual]
-                )
-                start, end, duration = (
-                    ((820, 360), (455, 360), 280)
-                    if moving_right
-                    else ((455, 360), (820, 360), 280)
-                )
-            else:
-                if ROOM_TYPE_INDEX[target] >= 1:
-                    start, end, duration = (250, 360), (1050, 360), 500
-                else:
-                    start, end, duration = (1050, 360), (250, 360), 500
-            _maa_swipe(self.context, start, end, duration)
-            swipes += 1
+            if actual is not None:
+                start, end = (250, 360), (1050, 360)
+                if target == "free":
+                    start, end = end, start
+                _maa_swipe(self.context, start, end, 500)
+                swipes += 1
             time.sleep(0.45)
             image = self.capture()
-            actual = classify_room_type(image)
+            actual = self._selected_room_type(image)
 
         if actual != target:
             raise RuntimeError(
@@ -832,8 +834,11 @@ class VersusLiveFlow:
             match_popup_since = None
             if self.visible(image, "room_search"):
                 departed_frames = 0
-                # 仅仍停在选择页时才允许重按「确定」，加载页不能复用该坐标。
-                if not match_seen and trial and confirm_point is not None and reclicks < 2 and time.monotonic() >= next_reclick_at:
+                # 等待期间轮播可能已切换，不能仅凭选择页标记重按「确定」。
+                if (not match_seen and trial and confirm_point is not None
+                        and reclicks < 2 and time.monotonic() >= next_reclick_at
+                        and self.settings.get("room_type") in ROOM_TYPE_INDEX
+                        and classify_room_type(image) == self.settings["room_type"]):
                     reclicks += 1
                     next_reclick_at = time.monotonic() + 12.0
                     print(f"VersusLive room_entry=reclick attempt={reclicks}/2", flush=True)
