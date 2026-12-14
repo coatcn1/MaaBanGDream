@@ -18,7 +18,9 @@ from agent.realtime.timing_feedback import TimingFeedback
 
 
 def tap(sampler, now, direction=TimingFeedback.FAST, **kwargs):
-    sampler.backend._test_direction = None
+    # 这里模拟独立判定，给上一条字样留出明确消失的新帧。连续显示由逐帧用例覆盖。
+    if sampler.last_fresh_at is not None and sampler.last_fresh_at <= now - .06:
+        frame(sampler, None, now - .05)
     frame(sampler, direction, now, **kwargs)
 
 

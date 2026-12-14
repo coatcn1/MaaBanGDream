@@ -17,6 +17,8 @@ class NativeLifeFeedback:
     RENDER_WAIT_SECONDS = .025
     TICKET_TTL_SECONDS = .2
     SAMPLE_INTERVAL_SECONDS = .03
+    SIMPLE_DIRECTION_LIFETIME_SECONDS = 1.0
+    SIMPLE_DIRECTION_CLEAR_PIXELS = 400
     # 稀疏方向票有独立寿命，不延长截图图龄、目标寿命或已接受请求的有效期。
     VOTE_WINDOW_SECONDS = 10.0
     LOCAL_TARGET_REJECTIONS = frozenset({"new-judgement-overwrote-ticket",
@@ -29,8 +31,15 @@ class NativeLifeFeedback:
         self._initial_step_ms = validate_feedback_initial_step(
             getattr(backend, '_life_feedback_initial_step_ms', DEFAULT_FEEDBACK_INITIAL_STEP_MS))
         self._single_tap_burst = False
-        self._single_tap_sample_after = float('-inf')
+        self._single_tap_capture_after = float('-inf')
+        self._single_tap_request_s = None
+        self._single_tap_failed_prefetch = False
+        self._target_capture_attempts = 0
+        self._target_valid_frames = 0
         self._single_tap_first_effect = False
+        # 显示寿命独立于票据、投票及相位槽；丢票或换阶段不能把旧字样变成新判定。
+        self._simple_direction_upper = {}
+        self._simple_direction_new = False
         self._grade_extractor = detector
         if self._simple and detector is None:
             from .native_judgement_grade import OrdinaryVisualExtractor
@@ -39,6 +48,8 @@ class NativeLifeFeedback:
         self.sniff_records = deque(maxlen=self.SNIFF_CAPACITY)
         self.sniff_dropped = 0
         self.summary = Counter()
+        if self._simple:
+            self.summary['burst_single_tap_sampling'] = 0
         self.ignored_reasons = Counter()
         self.scene_valid = False
         self.last_sequence = -1
@@ -142,6 +153,10 @@ class NativeLifeFeedback:
         self._target_capture_due = None
         self._target_blank = False
         self._target_prefetched = False
+        self._target_capture_attempts = 0
+        self._target_valid_frames = 0
+        self._single_tap_request_s = None
+        self._single_tap_failed_prefetch = False
 
     def close(self, now, reason):
         self._clear_trend(reason)
@@ -169,6 +184,8 @@ class NativeLifeFeedback:
     def capture_due(self, now):
         stop = getattr(self.backend, '_native_input_stop_requested', None)
         if self.disabled_reason or stop is not None and stop.is_set():
+            if self._simple:
+                self._consume_target()
             return None
         if self._visual_refresh is not None:
             self.refresh_phase_status(now)
@@ -214,6 +231,11 @@ class NativeLifeFeedback:
             return None
         state = self._state()
         if self._target is not None:
+            if (self._simple and self._target_prefetched and self._single_tap_failed_prefetch
+                    and self._single_tap_request_s is not None and now - self._single_tap_request_s > .080):
+                # 仅已确认复用/无效图且超过新图有效龄时退让；未消费图不证明在途请求失败。
+                self._target_prefetched = False
+                self.summary['ordinary_capture_timeouts'] += 1
             # 预取的图可能早已完成，须先消费其时间上下界，不能按迟到的处理时刻丢票。
             # 最多保留 TTL 加既有 80ms 图龄，截图卡住仍会有界释放目标。
             pending_frame = self._target_prefetched and now - self._target.actual_s <= self.TICKET_TTL_SECONDS + .080
@@ -228,12 +250,12 @@ class NativeLifeFeedback:
                 self._consume_target()
         if self._target is None and state is not None and state.ticket is not None:
             ticket = state.ticket
-            if (ticket.action_token not in self._consumed_tokens
-                    and (not self._simple or self._single_tap_burst or now >= self._single_tap_sample_after)):
-                if self._simple:
-                    self._single_tap_sample_after = now + .2
+            if ticket.action_token not in self._consumed_tokens:
                 self._target = ticket
                 self._target_capture_due = max(now, ticket.actual_s + ticket.clock_uncertainty_ms / 1000 + self.RENDER_WAIT_SECONDS)
+                if self._simple:
+                    self._target_capture_due = max(self._target_capture_due, self._single_tap_capture_after)
+                    self.summary['ordinary_targets_selected'] += 1
                 self._event(dict(event="ticket-selected", timestamp=now, **asdict(ticket)))
                 reason = self._target_reason(state, now)
                 if reason:
@@ -241,6 +263,8 @@ class NativeLifeFeedback:
                         self._clear_trend(reason)
                     self._ignore(reason)
                     self._consume_target()
+        if self._simple and self._target_capture_attempts >= 2 and not self._target_prefetched:
+            return None
         return self._target_capture_due
 
     def capture_request_due(self, now):
@@ -249,7 +273,9 @@ class NativeLifeFeedback:
         if self._clocked is not None:
             return (not self._guard_active and self._clocked_selected_due is not None
                     and now >= self._clocked_selected_due)
-        return self._target is not None and not self._target_prefetched and now >= self._target_capture_due
+        return (self._target is not None and not self._target_prefetched and now >= self._target_capture_due
+                and (not self._simple or self._target_capture_attempts < 2
+                     and now >= self._single_tap_capture_after))
 
     def capture_requested(self, now):
         if self._visual_refresh is not None:
@@ -261,6 +287,12 @@ class NativeLifeFeedback:
             if token is not None:
                 self._clocked_capture_attempts[token] = self._clocked_capture_attempts.get(token, 0) + 1
             return
+        if self._simple:
+            self._target_capture_attempts += 1
+            self._single_tap_request_s = now
+            self._single_tap_failed_prefetch = False
+            self._single_tap_capture_after = now + self.SAMPLE_INTERVAL_SECONDS
+            self.summary['ordinary_capture_posts'] += 1
         self._target_prefetched = True
         self._target_capture_due = now + self.SAMPLE_INTERVAL_SECONDS
 
@@ -312,6 +344,8 @@ class NativeLifeFeedback:
         if type(sequence) is int:
             self.last_sequence = max(sequence, self.last_sequence)
         if not valid:
+            if self._simple and self._target_prefetched:
+                self._single_tap_failed_prefetch = True
             self.summary["invalid_frames"] += 1
             # 单次异步复用既不投票，也不否定此前真实方向或正在等待触点的请求。
             # 只有连续缺少新鲜画面超过既有上限，才撤销本来源的证据与请求。
@@ -321,8 +355,13 @@ class NativeLifeFeedback:
             self._blank_baseline = None
             self._ignore("slow-or-reused-frames")
             self._sniff(now, None, None, None, "slow-or-reused-frames", self._target)
-            self._target_capture_due = now + self.SAMPLE_INTERVAL_SECONDS if self._target else None
-            self._target_prefetched = False
+            if not self._simple:
+                self._target_capture_due = now + self.SAMPLE_INTERVAL_SECONDS if self._target else None
+                self._target_prefetched = False
+            elif (not metadata.get('reused', True) and type(request_s) in {int, float}
+                    and self._single_tap_request_s is not None and request_s >= self._single_tap_request_s):
+                # 只有本次请求的完成图才能解除在途保护；基础流复用图不能透支下一次post。
+                self._target_prefetched = False
             return False
         if self.last_fresh_at is not None and now - self.last_fresh_at > .5:
             self._clear_trend("sampling-gap")
@@ -376,6 +415,11 @@ class NativeLifeFeedback:
 
     def sniff_report(self):
         return dict(ordinary_single_tap=dict(enabled=self._simple, burst=self._single_tap_burst,
+            sampling_policy='independent-token' if self._simple else 'ticket',
+            maximum_posts_per_target=2 if self._simple else None,
+            minimum_post_interval_seconds=self.SAMPLE_INTERVAL_SECONDS if self._simple else None,
+            direction_display_lifetime_seconds=self.SIMPLE_DIRECTION_LIFETIME_SECONDS if self._simple else None,
+            direction_clear_pixels=self.SIMPLE_DIRECTION_CLEAR_PIXELS if self._simple else None,
             first_effect=self._single_tap_first_effect, initial_step_ms=self._initial_step_ms,
             subsequent_step_ms=30), schema_version=3, capacity=self.SNIFF_CAPACITY, dropped=self.sniff_dropped,
                     raw_roi_included=False, ignored_reasons=dict(self.ignored_reasons),
@@ -406,6 +450,8 @@ class NativeLifeFeedback:
         kind, slow, fast = probe_judgement_feedback(image)
         minimum = TimingFeedbackDetector.MIN_COLOURED_PIXELS
         signals = {direction for direction, pixels in ((TimingFeedback.FAST, fast), (TimingFeedback.SLOW, slow)) if pixels >= minimum}
+        if self._simple:
+            self._observe_simple_direction(kind, signals, slow, fast, now)
         direction = self.qualified_direction or (self.votes[-1][0] if self.votes else None)
         status = self._phase_status
         if (direction is None and self._pending_observed_s is not None and status is not None
@@ -440,6 +486,38 @@ class NativeLifeFeedback:
         decision = self._observe_signal(kind, signals, state, now)
         self._sniff(now, kind, slow, fast, decision, target_at_entry or target)
 
+    def _observe_simple_direction(self, kind, signals, slow, fast, now):
+        self._simple_direction_new = False
+        request_s = self.frame_evidence['request_s']
+        for direction, pixels, opposite_pixels in ((TimingFeedback.SLOW, slow, fast),
+                (TimingFeedback.FAST, fast, slow)):
+            previous = self._simple_direction_upper.get(direction)
+            if pixels <= self.SIMPLE_DIRECTION_CLEAR_PIXELS and (
+                    opposite_pixels < TimingFeedbackDetector.MIN_COLOURED_PIXELS
+                    or kind is not None and kind is not direction and len(signals) == 1):
+                if previous is not None and request_s >= previous:
+                    del self._simple_direction_upper[direction]
+                    self.summary['ordinary_direction_display_cleared'] += 1
+                    self._event(dict(event='ordinary-direction-display-cleared', timestamp=now,
+                        direction=direction.value, pixels=pixels, opposite_pixels=opposite_pixels,
+                        **self.frame_evidence))
+                continue
+            if pixels <= self.SIMPLE_DIRECTION_CLEAR_PIXELS:
+                continue
+            if previous is None and pixels < TimingFeedbackDetector.MIN_COLOURED_PIXELS:
+                continue
+            # 图像下界超过上次可见上界整整一秒，旧游戏字样才不可能仍属同次显示。
+            expired = previous is not None and request_s > previous + self.SIMPLE_DIRECTION_LIFETIME_SECONDS
+            if kind is direction and len(signals) == 1 and (previous is None or expired):
+                self._simple_direction_new = True
+                self.summary['ordinary_direction_displays'] += 1
+                self._event(dict(event='ordinary-direction-display', timestamp=now,
+                    direction=direction.value, reason='display-lifetime-elapsed' if expired else 'new-display',
+                    previous_capture_upper_s=previous, **self.frame_evidence))
+            # 无票、早于渲染、等级不符及临界/混色画面同样保留可见性，不能稍后重复归属。
+            self._simple_direction_upper[direction] = max(previous if previous is not None else float('-inf'),
+                                                         self._frame_upper_s)
+
     def _observe_signal(self, kind, signals, state, now):
         request_s = self.frame_evidence["request_s"]
         if (self._simple and getattr(self.backend, '_random_great_feedback_enabled', False)
@@ -471,14 +549,33 @@ class NativeLifeFeedback:
             self._consume_target()
             return self._ignore(reason)
         if request_s < target.actual_s + target.clock_uncertainty_ms / 1000 + self.RENDER_WAIT_SECONDS:
-            self._target_capture_due = now + self.SAMPLE_INTERVAL_SECONDS
-            self._target_prefetched = False
+            if not self._simple:
+                self._target_capture_due = now + self.SAMPLE_INTERVAL_SECONDS
+                self._target_prefetched = False
             return self._ignore("frame-before-target-render")
+        if (self._simple and not signals and self._target_prefetched
+                and self._single_tap_request_s is not None and request_s < self._single_tap_request_s):
+            # prefetch可能已接收上一张基础图；其空白不能取消较新的在途请求或消耗复查。
+            return "target-blank-awaiting-prefetch"
+        if self._simple:
+            self._target_valid_frames += 1
+            if self._target_valid_frames <= 2:
+                self.summary[f'ordinary_targets_valid_frame_{self._target_valid_frames}'] += 1
         if not signals:
             # 无方向字样可能尚未渲染，不能当作 PERFECT 或反向证据撤销合法 pending。
             if not self._target_blank:
                 self._target_blank = True
                 self._target_capture_due = now + self.SAMPLE_INTERVAL_SECONDS
+                if self._simple:
+                    # 宽窗保留较晚判定的机会；若再等完整节拍会撞到后继，按原请求节拍复查。
+                    # 预算采用本次从请求到消费的完整耗时，不预测截图一定能按时完成。
+                    deadline = target.actual_s + self.TICKET_TTL_SECONDS
+                    if state.next_judgement_lower_s is not None:
+                        deadline = min(deadline, state.next_judgement_lower_s)
+                    if self._target_capture_due + (now - request_s) >= deadline:
+                        self._target_capture_due = request_s + self.SAMPLE_INTERVAL_SECONDS
+                    self._target_capture_due = max(now, self._target_capture_due,
+                        self._single_tap_capture_after)
                 self._target_prefetched = False
                 return "target-blank-awaiting-render"
             self._consume_target()
@@ -489,8 +586,6 @@ class NativeLifeFeedback:
             grade = self._grade_extractor.scores(self._simple_frame).get('category')
             if grade != 'GREAT':
                 return self._ignore('ordinary-grade-not-great')
-            self._single_tap_burst = True
-            self.summary['burst_single_tap_sampling'] += 1
         if kind is None:
             self._clear_trend("ambiguous-colour")
             return self._ignore("ambiguous-colour")
@@ -505,6 +600,9 @@ class NativeLifeFeedback:
     def _vote_direction(self, kind, target, now, *, observed_s=None, refresh_id=None, refresh_context=None):
         if refresh_id is not None and refresh_context is None:
             return self._ignore('refresh-context-unavailable')
+        if self._simple and not self._simple_direction_new:
+            self.summary['ordinary_repeated_direction_displays'] += 1
+            return self._ignore('ordinary-direction-display-not-refreshed')
         observation_s = now if observed_s is None else observed_s
         # 这里计量按键后的新图方向，不宣称同色字样已刷新成独立视觉判定。
         self.summary["visual_refresh_observations" if refresh_id is not None else "single_tap_observations"] += 1

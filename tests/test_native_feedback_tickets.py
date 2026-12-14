@@ -84,15 +84,17 @@ def test_target_frame_attribution_rejects_unproven_samples(reason):
     assert sampler.ignored_reasons
 
 
-def test_continuous_same_colour_on_new_tickets_has_one_bounded_request():
+def test_continuous_same_colour_on_new_tickets_counts_once_without_request():
     sampler, backend, _ = sampler_fixture()
     for index in range(60):
         # 新执行 token 只证明按键后观测，不能把持续字样计成独立视觉事件。
         backend._test_direction = None
         frame(sampler, TimingFeedback.FAST, index * .05)
-    assert sampler.summary["direction_votes"] == 3
-    assert sampler.summary["requests"] == 1
-    assert sampler.summary["single_tap_observations"] == 60
+    assert sampler.summary["direction_votes"] == 1
+    assert sampler.summary["requests"] == 0
+    assert backend._phase_slot is None
+    assert sampler.summary["single_tap_observations"] == 1
+    assert sampler.summary["ordinary_repeated_direction_displays"] == 59
     assert sampler.summary["distinct_events"] == 0
 
 
