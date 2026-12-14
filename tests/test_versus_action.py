@@ -16,6 +16,8 @@ import numpy as np
 import pytest
 
 from agent.realtime.live_session import LiveRunContext
+from agent.realtime.vision_io import imread_unicode
+import agent.realtime.versus_action as versus
 from agent.realtime.versus_action import (
     ROOM_TYPE_INDEX,
     VERSUS_DIFFICULTY_TARGETS,
@@ -196,6 +198,171 @@ def test_classify_room_type_matches_the_centred_card():
         frame = np.zeros((720, 1280, 3), dtype="uint8")
         frame[140:140 + card.shape[0], 490:490 + card.shape[1]] = card
         assert classify_room_type(frame) == expected
+
+
+def _room_card(room_type):
+    card = imread_unicode(
+        ROOT / "resource" / "image" / "versus" / f"room_type_{room_type}.png"
+    )
+    assert card is not None
+    return card.copy()
+
+
+def _room_card_frame(room_type="activity", *, dx=0, dy=0, rotate_cover=False):
+    card = _room_card(room_type)
+    if rotate_cover:
+        # 用完全不同的图像覆盖轮换内容，保留两处固定房名。
+        original = card.copy()
+        card[:] = np.random.default_rng(28).integers(0, 256, card.shape, dtype=np.uint8)
+        for x, y, w, h in ((70, 89, 192, 34), (37, 341, 218, 36)):
+            card[y:y + h, x:x + w] = original[y:y + h, x:x + w]
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[140 + dy:545 + dy, 490 + dx:800 + dx] = card
+    return frame
+
+
+@pytest.mark.parametrize("room_type", ["activity", "free"])
+@pytest.mark.parametrize("dx,dy", [(0, 0), (-8, -8), (8, 8), (-5, 6)])
+def test_room_type_fixed_labels_survive_cover_rotation_and_small_offsets(room_type, dx, dy):
+    frame = _room_card_frame(room_type, dx=dx, dy=dy, rotate_cover=True)
+    assert classify_room_type(frame) == room_type
+
+
+@pytest.mark.parametrize("room_type", ["activity", "free"])
+def test_room_type_fixed_labels_survive_jpeg_compression(room_type):
+    frame = _room_card_frame(room_type)
+    frame[270:460, 510:780] = np.random.default_rng(35).integers(
+        0, 256, (190, 270, 3), dtype=np.uint8
+    )
+    encoded, data = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 30])
+    assert encoded
+    assert classify_room_type(cv2.imdecode(data, cv2.IMREAD_COLOR)) == room_type
+
+
+@pytest.mark.parametrize("case", ["dark", "side", "shifted", "mixed", "missing", "split-offset"])
+def test_room_type_rejects_obscured_side_or_inconsistent_cards(case):
+    frame = _room_card_frame()
+    if case == "dark":
+        frame = (frame * 0.35).astype(np.uint8)
+    elif case == "side":
+        frame[:] = 0
+        frame[140:545, 100:410] = _room_card("activity")
+        frame[140:545, 870:1180] = _room_card("free")
+    elif case == "shifted":
+        frame = _room_card_frame(dx=30)
+    else:
+        x, y, w, h = 37, 341, 218, 36
+        frame[140 + y:140 + y + h, 490 + x:490 + x + w] = 0
+        if case == "mixed":
+            frame[140 + y:140 + y + h, 490 + x:490 + x + w] = _room_card("free")[y:y + h, x:x + w]
+        elif case == "split-offset":
+            frame = _room_card_frame(dx=-8)
+            frame[140 + y:140 + y + h, 490 + x - 8:490 + x + w - 8] = 0
+            frame[140 + y:140 + y + h, 490 + x + 8:490 + x + w + 8] = _room_card("activity")[y:y + h, x:x + w]
+    assert classify_room_type(frame) is None
+
+
+@pytest.mark.parametrize("frame", [None, np.zeros((0, 0, 3), np.uint8),
+    np.zeros((720, 1280), np.uint8), np.zeros((720, 1280, 4), np.uint8),
+    np.zeros((360, 640, 3), np.uint8), np.zeros((720, 1280, 3), np.float32)])
+def test_room_type_rejects_invalid_frames(frame):
+    assert classify_room_type(frame) is None
+
+
+def test_room_type_rejects_missing_or_ambiguous_templates(monkeypatch):
+    frame = _room_card_frame()
+    card = _room_card("activity")
+    for templates in (
+        {"room_type_activity": card, "room_type_free": None},
+        {"room_type_activity": card, "room_type_free": card},
+    ):
+        monkeypatch.setattr(versus, "_ROOM_TYPE_TEMPLATES", templates)
+        assert classify_room_type(frame) is None
+
+
+def _selection_flow(monkeypatch, frames, *, target="activity"):
+    flow = versus.VersusLiveFlow.__new__(versus.VersusLiveFlow)
+    flow.settings = {"room_type": target}
+    flow.context = object()
+    flow.room_recovery_trial = True
+    flow.stopped = lambda: False
+    images = iter(frames)
+    last = frames[-1]
+    flow.capture = lambda: next(images, last)
+    flow.ensure_room_page = lambda: next(images, last)
+    flow.visible = lambda image, name, *args: name in image["markers"]
+    flow.clicks = []
+    flow.click = flow.clicks.append
+    flow.swipes = []
+    monkeypatch.setattr(versus, "_maa_swipe", lambda *args: flow.swipes.append(args))
+    monkeypatch.setattr(versus, "classify_room_type", lambda image: image["room"])
+    monkeypatch.setattr(versus, "check_preplay_connection_failed", lambda *args: None)
+    now = [0.0]
+    def monotonic():
+        now[0] += 1.0
+        return now[0]
+    monkeypatch.setattr(versus.time, "monotonic", monotonic)
+    monkeypatch.setattr(versus.time, "sleep", lambda seconds: None)
+    return flow
+
+
+def _selection_frame(room="activity", markers=("room_search",)):
+    return {"room": room, "markers": markers}
+
+
+@pytest.mark.parametrize("target", ["activity", "free"])
+def test_select_room_confirms_matching_card_without_another_capture(monkeypatch, target):
+    flow = _selection_flow(monkeypatch, [_selection_frame(target)], target=target)
+    flow.capture = lambda: pytest.fail("确认前不能额外抓帧复用不同画面")
+    flow.verify_room_entry = lambda *args, **kwargs: None
+    flow.select_room_type()
+    assert flow.clicks == [versus.VERSUS_CONFIRM_POINT]
+    assert not flow.swipes
+
+
+@pytest.mark.parametrize("room,markers", [(None, ("room_search",)),
+    ("activity", ()), ("activity", ("room_search", "room_match_wait"))])
+def test_select_room_never_clicks_or_swipes_unknown_or_blocked_page(monkeypatch, room, markers):
+    flow = _selection_flow(monkeypatch, [_selection_frame(room, markers)])
+    with pytest.raises(RuntimeError, match="房型复核失败"):
+        flow.select_room_type()
+    assert not flow.clicks
+    assert not flow.swipes
+
+
+@pytest.mark.parametrize("target,other", [("activity", "free"), ("free", "activity")])
+def test_select_room_swipes_only_known_other_card_then_confirms(monkeypatch, target, other):
+    flow = _selection_flow(monkeypatch, [_selection_frame(other), _selection_frame(target)], target=target)
+    flow.verify_room_entry = lambda *args, **kwargs: None
+    flow.select_room_type()
+    start, end = ((250, 360), (1050, 360)) if target == "activity" else ((1050, 360), (250, 360))
+    assert flow.swipes == [(flow.context, start, end, 500)]
+    assert flow.clicks == [versus.VERSUS_CONFIRM_POINT]
+
+
+@pytest.mark.parametrize("room,markers,expected_clicks", [
+    ("activity", ("room_search",), 2),
+    ("free", ("room_search",), 0),
+    (None, ("room_search",), 0),
+    ("activity", (), 0),
+])
+def test_room_entry_reclick_requires_current_selection_and_target(monkeypatch, room, markers, expected_clicks):
+    flow = _selection_flow(monkeypatch, [_selection_frame(room, markers)])
+    try:
+        flow.verify_room_entry("未入房", confirm_point=versus.VERSUS_CONFIRM_POINT)
+    except versus.RoomEntryTransient:
+        pass
+    assert flow.clicks == [versus.VERSUS_CONFIRM_POINT] * expected_clicks
+
+
+def test_room_entry_does_not_reclick_after_matching_popup(monkeypatch):
+    flow = _selection_flow(monkeypatch, [
+        _selection_frame("activity", ("room_search", "room_match_wait")),
+        _selection_frame("activity"),
+    ])
+    with pytest.raises(versus.RoomEntryTransient):
+        flow.verify_room_entry("未入房", confirm_point=versus.VERSUS_CONFIRM_POINT)
+    assert not flow.clicks
 
 
 def test_versus_action_only_references_existing_live_run_fields():
