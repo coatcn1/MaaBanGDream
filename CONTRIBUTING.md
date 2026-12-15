@@ -25,6 +25,8 @@ Python、MaaFramework、MFA 和 .NET 的版本以 [runtime-compatibility.json](r
 
 Agent 和资源改动通过启动脚本同步到开发 MFA；不要用官方 Core DLL 覆盖定制版本，也不要删除配置或 Profile 来修复界面。
 
+R301 早报的拟合状态由 `scripts.export_r301_early_state` 从封存的 R297 数据与当前合格历史导出。维护时用固定 Python 从仓库根目录执行 `-X utf8 -B -m scripts.export_r301_early_state <研究目录> <输出文件>`，核对导出的压缩和解压摘要，再更新推理资源及对应校验值。
+
 维护者构建 Windows 完整包：
 
 ```powershell
