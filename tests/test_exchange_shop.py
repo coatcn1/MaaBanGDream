@@ -1585,6 +1585,265 @@ def test_gate_stays_bounded_even_when_injected_clock_does_not_advance(tmp_path):
     assert current["gestures"]==[] and current["clock"][0]<20
 
 
+def retry_confirmation_ui(monkeypatch, *, failure=None):
+    ui,current,clicks=production_budget_ui()
+    current.update(box=12,ignored=False,result_wait_frames=0,cancelled=False,
+                   balance_checks=[],initial_checks=[],opens=0)
+    image=np.full((720,1280,3),255,np.uint8)
+    # 只有新用例提供可读余额区；旧纯白 mock 不能获得重试授权。
+    image[431:449,465:489]=30
+    image[431:449,757:781]=30
+    original_click=ui.click
+    original_swipe=ui.context.tasker.controller.post_swipe
+    def click(x,y):
+        if (x,y)==(1025,618):current["opens"]+=1
+        original_click(x,y)
+    ui.click=click
+    def swipe(*parameters):
+        if not current["gestures"] or failure=="twice":
+            current["gestures"].append(parameters)
+            def wait():
+                clicks.append((770,525))
+                current["ignored"]=True
+            return SimpleNamespace(wait=wait,succeeded=True)
+        return original_swipe(*parameters)
+    ui.context.tasker.controller.post_swipe=swipe
+    def cancel(x,y):
+        assert (x,y)==(510,525)
+        def wait():
+            clicks.append((x,y))
+            current.update(page="main",cancelled=True)
+            if failure=="pool":current["cans"]-=1
+            if failure=="box":current["box"]+=1
+            if failure=="cancel_stop":ui.context.tasker.stopping=True
+        return SimpleNamespace(wait=wait,succeeded=True)
+    ui.context.tasker.controller.post_click=cancel
+    def capture(context):
+        result=image.copy()
+        if current["ignored"] and not current["cancelled"]:
+            current["result_wait_frames"]+=1
+            if current["result_wait_frames"]==2:
+                if failure=="page":current["page"]="unknown"
+                if failure=="changed_pixels":result[300:340,500:550]=30
+                if failure=="result":current["page"]="draw_result"
+            elif failure in ("page","result") and current["result_wait_frames"]==3:
+                current["page"]="draw_confirm"
+        return result
+    ui.capture=capture
+    def confirmation_balance(image,key,roi):
+        current["balance_checks"].append(key)
+        if failure=="unreadable":raise ValueError("本次确认余额无法读取")
+        if failure=="confirmation_delta" and current["cancelled"]:
+            return "199" if "before" in key else "99"
+        return "200" if "before" in key else "100"
+    ui.reader.confirmation_balance=confirmation_balance
+    def initial_balance(image):
+        current["initial_checks"].append(current["page"])
+        return 199 if failure=="balance" else 200
+    ui.reader.initial_balance=initial_balance
+    original_confirmation=ui.reader.draw_confirmation
+    def confirmation(image):
+        if current["opens"]>1:
+            if failure=="amount":return (9,100,None,None)
+            if failure=="fee":return (10,90,None,None)
+        return original_confirmation(image)
+    ui.reader.draw_confirmation=confirmation
+    if failure=="result":ui.reader.draw_result=lambda image:123
+    def guard(controller):
+        if current["ignored"] and not current["cancelled"]:
+            if failure=="guard_stop":ui.context.tasker.stopping=True
+            if failure=="guard_page":current["page"]="unknown"
+    monkeypatch.setattr("agent.realtime.exchange_shop.require_game_foreground",guard)
+    return ui,current,clicks
+
+
+def test_original_confirmation_retry_rechecks_pool_balance_and_only_spends_once(tmp_path,monkeypatch):
+    ui,current,clicks=retry_confirmation_ui(monkeypatch)
+    f=flow(ui,tmp_path,max_draws=10)
+    assert f.run() and f.draws==10 and f.budget.spent_draws==10
+    assert current["result_wait_frames"]>=200
+    assert clicks.count((510,525))==1 and current["opens"]==2
+    assert current["initial_checks"]==["main","main"]
+    assert current["remaining"]==170 and current["cans"]==9
+    assert current["gestures"]==[(770,525,770,525,150)]*2
+    data=json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))
+    assert data["status"]=="confirmed" and data["budget"]["estimated_spent_currency"]==100
+
+
+@pytest.mark.parametrize("failure", ("page","changed_pixels","result","unreadable",
+    "pool","box","balance","confirmation_delta","amount","fee","guard_page"))
+def test_original_confirmation_retry_requires_complete_unchanged_evidence(tmp_path,monkeypatch,failure):
+    ui,current,clicks=retry_confirmation_ui(monkeypatch,failure=failure)
+    f=flow(ui,tmp_path,max_draws=10)
+    with pytest.raises((RuntimeError,ValueError)):f.run()
+    assert len(current["gestures"])==1 and f.draws==0 and f.budget.spent_draws==0
+    assert clicks.count((510,525))<=1 and clicks.count((1068,648))==0
+    if failure in ("page","changed_pixels","result","unreadable","guard_page"):
+        assert (510,525) not in clicks
+    assert json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))["status"]=="pending"
+
+
+@pytest.mark.parametrize("failure", ("guard_stop","cancel_stop"))
+def test_original_confirmation_retry_stop_blocks_all_later_inputs(tmp_path,monkeypatch,failure):
+    ui,current,clicks=retry_confirmation_ui(monkeypatch,failure=failure)
+    f=flow(ui,tmp_path,max_draws=10)
+    with pytest.raises(ExchangeStopped):f.run()
+    assert len(current["gestures"])==1 and f.budget.spent_draws==0
+    assert current["opens"]==1 and (1068,648) not in clicks
+    assert clicks.count((510,525))==(1 if failure=="cancel_stop" else 0)
+
+
+def test_original_confirmation_retry_budget_never_allows_third_submission(tmp_path,monkeypatch):
+    ui,current,clicks=retry_confirmation_ui(monkeypatch,failure="twice")
+    f=flow(ui,tmp_path,max_draws=10)
+    with pytest.raises(RuntimeError):f.run()
+    assert len(current["gestures"])==2 and clicks.count((510,525))==1
+    assert current["opens"]==2 and f.draws==0 and f.budget.spent_draws==0
+    with pytest.raises(RuntimeError,match="禁止重复确认"):ui.draw_once(10)
+    assert len(current["gestures"])==2
+
+
+def result_close_ui(monkeypatch, *, missed=1, failure=None, emptied=False):
+    ui,current,clicks=production_budget_ui()
+    current.update(close_attempts=0,close_frames=0)
+    if emptied:
+        current.update(remaining=10,cans=1,special=0)
+    original_click=ui.click
+    def click(x,y):
+        if (x,y)!=(1068,648):
+            return original_click(x,y)
+        clicks.append((x,y))
+        current["close_attempts"]+=1
+        if failure=="click_stop":ui.context.tasker.stopping=True
+        if current["close_attempts"]>missed:
+            current["page"]="main"
+            if emptied:current.update(box=20,remaining=180,cans=10,special=1)
+    ui.click=click
+    def post_click(x,y):
+        return SimpleNamespace(wait=lambda:click(x,y),succeeded=True)
+    ui.context.tasker.controller.post_click=post_click
+    image=np.full((720,1280,3),255,np.uint8)
+    original_capture=ui.capture
+    def capture(context):
+        if not current["close_attempts"]:return original_capture(context)
+        current["close_frames"]+=1
+        n=current["close_frames"]
+        result=image.copy()
+        if failure=="delayed" and n==6:current["page"]="main"
+        if failure=="page" and n==2:current["page"]="unknown"
+        if failure=="page" and n==3:current["page"]="draw_result"
+        if failure=="award" and n==2:result[250:275,750:775]=0
+        if failure=="balance" and n==2:result[543:555,1050:1060]=0
+        if failure=="animation":result[220:300,300:400]=n%255
+        if failure=="capture_stop" and n==5:context.tasker.stopping=True
+        return result
+    ui.capture=capture
+    def guard(controller):
+        if current["close_attempts"]:
+            if failure=="guard_stop":ui.context.tasker.stopping=True
+            if failure=="guard_page":current["page"]="unknown"
+    monkeypatch.setattr("agent.realtime.exchange_shop.require_game_foreground",guard)
+    return ui,current,clicks
+
+
+@pytest.mark.parametrize("missed", (1,2,3))
+@pytest.mark.parametrize("emptied", (False,True))
+def test_result_close_retries_only_close_and_confirms_one_draw(tmp_path,monkeypatch,missed,emptied):
+    ui,current,clicks=result_close_ui(monkeypatch,missed=missed,emptied=emptied)
+    f=flow(ui,tmp_path,max_draws=10)
+    assert f.run() and f.draws==10 and f.budget.spent_draws==10
+    assert current["close_attempts"]==missed+1
+    assert current["gestures"]==[(770,525,770,525,150)]
+    assert clicks.count((1025,618))==1
+    assert json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))["status"]=="confirmed"
+
+
+@pytest.mark.parametrize("failure", ("page","award","balance","guard_page",None))
+@pytest.mark.parametrize("emptied", (False,True))
+def test_result_close_exhaustion_or_changed_evidence_keeps_pending(tmp_path,monkeypatch,failure,emptied):
+    ui,current,clicks=result_close_ui(monkeypatch,missed=9,failure=failure,emptied=emptied)
+    f=flow(ui,tmp_path,max_draws=10)
+    with pytest.raises(RuntimeError):f.run()
+    assert current["close_attempts"]==(4 if failure is None else 1)
+    assert len(current["gestures"])==1 and f.draws==0 and f.budget.spent_draws==0
+    assert ui.operation["phase"]=="result_verified"
+    assert json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))["status"]=="pending"
+
+
+@pytest.mark.parametrize("failure", ("click_stop","capture_stop","guard_stop"))
+def test_result_close_stop_prevents_retry_and_preserves_pending(tmp_path,monkeypatch,failure):
+    ui,current,clicks=result_close_ui(monkeypatch,missed=9,failure=failure)
+    with pytest.raises(ExchangeStopped):flow(ui,tmp_path,max_draws=10).run()
+    assert current["close_attempts"]==1 and len(current["gestures"])==1
+    assert json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))["status"]=="pending"
+
+
+@pytest.mark.parametrize("failure,expected_clicks", (("delayed",1),("animation",2)))
+def test_result_close_waits_for_delayed_main_and_ignores_background_animation(tmp_path,monkeypatch,failure,expected_clicks):
+    ui,current,clicks=result_close_ui(monkeypatch,failure=failure)
+    assert flow(ui,tmp_path,max_draws=10).run()
+    assert current["close_attempts"]==expected_clicks and len(current["gestures"])==1
+
+
+@pytest.mark.parametrize("page,point,region", (
+    ("settings",(640,603),(181,76,920,475)),
+    ("contents",(640,642),(365,39,517,565)),
+    ("reset_done",(640,448),(365,231,519,166))))
+@pytest.mark.parametrize("changed", (False,True))
+def test_nonconsuming_close_paths_retry_only_unchanged_page(monkeypatch,page,point,region,changed):
+    ui,current,clicks=production_budget_ui()
+    ui.reader.read_currency=False
+    current["page"]=page
+    ui.capture_new()
+    def click(*target):
+        assert target==point
+        clicks.append(target)
+        if len(clicks)==2:current["page"]="main"
+    ui.click=click
+    ui.context.tasker.controller.post_click=lambda *target:SimpleNamespace(wait=lambda:click(*target),succeeded=True)
+    monkeypatch.setattr("agent.realtime.exchange_shop.require_game_foreground",lambda controller:None)
+    ui.close_verified(page,lambda image:True,True,point,region)
+    capture=ui.capture;n=0
+    def changed_capture(context):
+        nonlocal n
+        n+=1
+        image=capture(context).copy()
+        if changed and n==2:
+            x,y,_,_=region
+            image[y:y+10,x:x+10]=0
+        return image
+    ui.capture=changed_capture
+    if changed:
+        with pytest.raises(RuntimeError):ui.stable("main",ui.reader.main)
+        assert clicks==[point]
+    else:
+        assert ui.stable("main",ui.reader.main)==(19,180,180,1,None)
+        assert clicks==[point,point]
+
+
+@pytest.mark.parametrize("missed", (1,9))
+def test_reset_done_retry_uses_next_box_gate_without_reconfirming_reset(monkeypatch,missed):
+    ui,current,clicks=production_budget_ui()
+    current["page"]="reset_done"
+    ui.reader.reset_done=lambda image:True
+    new=(20,180,180,1,200)
+    ui.reader.main=lambda image:new
+    def click(*target):
+        assert target==(640,448)
+        clicks.append(target)
+        if len(clicks)>missed:current["page"]="main"
+    ui.click=click
+    ui.context.tasker.controller.post_click=lambda *target:SimpleNamespace(wait=lambda:click(*target),succeeded=True)
+    monkeypatch.setattr("agent.realtime.exchange_shop.require_game_foreground",lambda controller:None)
+    before=state(remaining=140,special=0,currency=200)
+    if missed==1:
+        assert ui.finish_reset_result(before)==new
+        assert len(clicks)==2
+    else:
+        with pytest.raises(RuntimeError):ui.finish_reset_result(before)
+        assert len(clicks)==4
+
+
 @pytest.mark.parametrize("ignore_tenth", (False,True))
 def test_nonfull_box_six_draws_then_reset_then_three_draws_keep_transaction_identity(tmp_path,monkeypatch,ignore_tenth):
     from agent.realtime.exchange_shop_policy import Decision
