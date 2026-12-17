@@ -65,6 +65,10 @@ class ExchangeStopped(ScreenRefreshCancelled):
     pass
 
 
+class _DrawDialogUnchanged(RuntimeError):
+    """仅在整个结果等待窗口内都能确认原弹窗时触发。"""
+
+
 def validate_options(values):
     if not isinstance(values, dict):
         raise ValueError("抽箱配置必须是对象")
@@ -372,6 +376,8 @@ class ExchangeUI:
         self.operation = None
         self.observation = 0
         self.capture_sequence = None
+        self._submitted_dialog = None
+        self.closing = None
 
     def capture_new(self):
         self.stopped()
@@ -396,6 +402,7 @@ class ExchangeUI:
             raise RuntimeError("上一笔操作尚未确认，禁止复用或重新提交")
         if self.operation is not None and self.operation["operation_id"]==operation_id:
             raise RuntimeError("禁止复用旧操作回执")
+        self._submitted_dialog = None
         self.operation={"operation_id":operation_id,"phase":"prepared",
                         "before":before.__dict__,"action":decision.action,
                         "amount":decision.amount,"cost":decision.amount*10,
@@ -427,15 +434,23 @@ class ExchangeUI:
         if self.context.tasker.stopping:
             raise ExchangeStopped("用户停止抽箱")
 
-    def stable(self, page, read=None, attempts=10):
+    def stable(self, page, read=None, attempts=10, *, original_dialog=None):
+        if self.closing is not None:
+            attempts = max(attempts, 40)
         previous = None
         error = "页面未送达"
         for _ in range(attempts):
             self.stopped()
             self.capture_new()
+            if original_dialog is not None and not self._same_dialog(original_dialog):
+                # 见过一次转场或未知页，就不能再把后续相似弹窗当成原窗。
+                original_dialog = None
             try:
                 if not self.reader.page(self.last_frame, page):
+                    self._retry_close()
                     raise ValueError("页面签名不匹配")
+                self.closing = None
+                original_dialog = None
                 value = read(self.last_frame) if read else True
                 self.stopped()
                 if previous == value:
@@ -445,6 +460,9 @@ class ExchangeUI:
                 error, previous = str(exc), None
             self.stopped()
             self.sleep(.15)
+        self.stopped()
+        if original_dialog is not None:
+            raise _DrawDialogUnchanged("抽箱draw_result未稳定：仍停留在原交换确认窗")
         raise RuntimeError(f"抽箱{page}未稳定：{error}；OCR={self.reader.readings}")
 
     def click(self, x, y):
@@ -457,6 +475,67 @@ class ExchangeUI:
         self.stopped()
         if not job.succeeded:
             raise RuntimeError("抽箱输入作业失败，保留未决并禁止重复消费")
+
+    def close_verified(self, page, read, value, point, region):
+        """关闭已核页面；补点只授权同一页，绝不重发消费输入。"""
+        x, y, w, h = region
+        frame = self.last_frame
+        snapshot = (frame[y:y+h, x:x+w].copy() if isinstance(frame, np.ndarray)
+                    and frame.shape == (720, 1280, 3) and frame.dtype == np.uint8 else None)
+        self.closing = {"page":page, "read":read, "value":value, "point":point,
+                        "region":region, "snapshot":snapshot, "attempts":1,
+                        "stable_frames":0, "blocked":snapshot is None}
+        if page == "draw_result" and snapshot is not None:
+            # 用户预算模式不额外 OCR 余额，但余额字形变化也必须撤销关闭补点。
+            self.closing["balance"] = cv2.inRange(frame[539:570, 1030:1128], (205, 205, 205), (255, 255, 255))
+        self.click(*point)
+
+    def _retry_close(self):
+        closing = self.closing
+        if closing is None or closing["blocked"]:
+            return
+
+        def unchanged():
+            self.stopped()
+            frame = self.last_frame
+            if (not isinstance(frame, np.ndarray) or frame.shape != (720, 1280, 3)
+                    or frame.dtype != np.uint8 or not self.reader.page(frame, closing["page"])):
+                return False
+            x, y, w, h = closing["region"]
+            try:
+                return (cv2.norm(frame[y:y+h, x:x+w], closing["snapshot"], cv2.NORM_INF) <= 16
+                        and ("balance" not in closing or np.array_equal(closing["balance"],
+                             cv2.inRange(frame[539:570, 1030:1128], (205, 205, 205), (255, 255, 255))))
+                        and closing["read"](frame) == closing["value"])
+            except ValueError:
+                return False
+
+        if not unchanged():
+            # 任意未知页、余额/身份或奖品变化都会永久撤销本次关闭补点授权。
+            closing["blocked"] = True
+            return
+        closing["stable_frames"] += 1
+        if closing["stable_frames"] < 10 or closing["attempts"] >= 4:
+            return
+        require_game_foreground(self.context.tasker.controller)
+        self.capture_new()
+        if not unchanged():
+            closing["blocked"] = True
+            return
+        self.stopped()
+        closing["attempts"] += 1
+        closing["stable_frames"] = 0
+        # 前台保护后已重新采集核验，直接发送本次关闭，避免保护期间换页后盲点。
+        job = self.context.tasker.controller.post_click(*closing["point"])
+        job.wait()
+        self.stopped()
+        if not job.succeeded:
+            raise RuntimeError("抽箱关闭输入作业失败，保留未决")
+        try:
+            log_task("交换所抽箱", "导航", "WARN",
+                     f"关闭页={closing['page']} 关闭点击={closing['attempts']}/4，已核同一页面及内容未变")
+        except Exception:
+            pass
 
     def open_from_main(self, page, read, before, point, *, available=None):
         """仅重试未送达的非消费入口；每次重发都重新确认原主页面。"""
@@ -540,7 +619,7 @@ class ExchangeUI:
         self.stage = "settings"
         before = self.main_ready()
         settings = self.open_from_main("settings", self.reader.settings, before, (1068, 127))
-        self.click(640, 603)
+        self.close_verified("settings", self.reader.settings, settings, (640, 603), (181, 76, 920, 475))
         self.stable("main", self.reader.main)
         if settings != (True, True):
             raise RuntimeError("请先手动关闭礼物箱设置中的“全部交换”和“获得特别礼物时自动停止”")
@@ -549,7 +628,7 @@ class ExchangeUI:
         self.stage = "read_state"
         before = self.main_ready()
         contents = self.open_from_main("contents", self.reader.contents, before, (1029, 465))
-        self.click(640, 642)
+        self.close_verified("contents", self.reader.contents, contents, (640, 642), (365, 39, 517, 565))
         after = self.stable("main", self.reader.main)
         if before != after or (before[1], before[2], before[3]) != (contents[0], contents[1], contents[3]):
             raise RuntimeError("主页面与内容页读数冲突，禁止消费")
@@ -563,6 +642,66 @@ class ExchangeUI:
             return self.wait_new_box(before, before[4])
         return before
 
+    def _same_dialog(self, original):
+        frame = self.last_frame
+        if (not isinstance(frame, np.ndarray) or frame.shape != (720, 1280, 3)
+                or frame.dtype != np.uint8 or not self.reader.page(frame, "draw_confirm")):
+            return False
+        # 只比较弹窗内部的费用、币种和余额，避开背景动画及按钮按下效果。
+        return cv2.norm(frame[245:465, 450:850], original, cv2.NORM_INF) <= 16
+
+    def _dialog_balance(self, expected):
+        frame = self.last_frame
+        if not self._same_dialog(self._submitted_dialog) or self.reader.draw_confirmation(frame) != expected:
+            raise RuntimeError("交换确认窗或数量已变化，禁止重试")
+        self.stopped()
+        before = int(self.reader.confirmation_balance(frame, "confirm_before", (454, 425, 105, 33)))
+        self.stopped()
+        after = int(self.reader.confirmation_balance(frame, "confirm_after", (733, 425, 106, 33)))
+        self.stopped()
+        if (before - after != expected[1] or after < 0
+                or expected[2] is not None and expected[2:] != (before, after)):
+            raise RuntimeError("交换确认余额差与费用不符，禁止重试")
+        return before
+
+    def _reopen_after_missed_draw(self, expected):
+        """取消旧窗后核实未扣款且奖池未变化，仍用同一笔预留。"""
+        operation = self.operation
+        before = self.current_state
+        self.stage = "draw_retry"
+        self.capture_new()
+        balance = self._dialog_balance(expected)
+        require_game_foreground(self.context.tasker.controller)
+        self.capture_new()
+        if self._dialog_balance(expected) != balance:
+            raise RuntimeError("取消前余额变化，禁止重试")
+        self.stopped()
+        job = self.context.tasker.controller.post_click(510, 525)
+        job.wait()
+        self.stopped()
+        if not job.succeeded:
+            raise RuntimeError("取消交换确认窗失败，禁止重试")
+        # 必须经过原主页面、内容页再回原主页面，冻结截图不能授权补发。
+        self.stable("main", self.reader.main)
+        if self.read_state() != before:
+            raise RuntimeError("抽箱奖池已变化，禁止重试")
+        self.stage = "draw_retry"
+        original_main = (before.box, before.remaining, before.total, before.special, before.currency)
+        for _ in range(2):
+            frame = self.capture_new()
+            if self.reader.main(frame) != original_main or self.reader.initial_balance(frame) != balance:
+                raise RuntimeError("抽箱余额或箱号已变化，禁止重试")
+            self.stopped()
+        operation["retry"] = {"balance": balance, "verified_at": self.observation,
+                              "first_gesture": operation["submit_gesture"],
+                              "first_stability": operation["submit_stability"],
+                              "first_submitted": operation["observations"]["submitted"]}
+        operation["phase"] = "retry_ready"
+        try:
+            log_task("交换所抽箱", "导航", "WARN", "原确认窗未关闭，已核实余额和奖池未变，重新开窗重试 1/1")
+        except Exception:
+            pass
+
     def draw_once(self, amount):
         self.stage = "draw_confirm"
         before = self.current_state
@@ -570,6 +709,22 @@ class ExchangeUI:
         if operation is not None and (operation["phase"]!="prepared" or operation["action"]!="draw"
                 or operation["amount"]!=amount or operation["before"]!=before.__dict__):
             raise RuntimeError("本笔抽取阶段或预算不符，禁止重复确认")
+        confirmation = self._open_draw(before, amount)
+        expected_currency=before.currency-amount*10 if before.currency is not None else None
+        emptied = before if amount == before.remaining else None
+        self.submit_draw(confirmation)
+        self.stage = "draw_result"
+        try:
+            self.finish_draw_result(expected_currency, emptied)
+        except _DrawDialogUnchanged:
+            self._reopen_after_missed_draw(confirmation)
+            if self._open_draw(before, amount) != confirmation:
+                raise RuntimeError("重新打开的交换确认不符，禁止重试")
+            self.submit_draw(confirmation)
+            self.stage = "draw_result"
+            self.finish_draw_result(expected_currency, emptied)
+
+    def _open_draw(self, before, amount):
         if self.stable("main", self.reader.main) != (before.box, before.remaining, before.total, before.special, before.currency):
             raise RuntimeError("抽取前主页面已变化，拒绝消费")
         offer = self.stable("main", self.reader.draw_offer)
@@ -580,14 +735,12 @@ class ExchangeUI:
         expected_currency=before.currency-amount*10 if before.currency is not None else None
         if confirmation != (amount, amount * 10, before.currency, expected_currency):
             raise RuntimeError("交换确认与本次预算或余额冲突，未发送确认")
-        self.submit_draw(confirmation)
-        self.stage = "draw_result"
-        self.finish_draw_result(expected_currency, before if amount == before.remaining else None)
+        return confirmation
 
     def submit_draw(self, expected):
-        """确认窗持续稳定后只提交一次；仍停原窗不是再次提交的授权。"""
+        """每个核验过的确认窗只提交一次。"""
         operation=self.operation
-        if operation is not None and operation["phase"]!="prepared":
+        if operation is not None and operation["phase"] not in ("prepared", "retry_ready"):
             raise RuntimeError("本笔抽取阶段不符，禁止重复提交")
         started=self.monotonic()
         deadline=started+4.0
@@ -630,6 +783,16 @@ class ExchangeUI:
         # 前台核验可能耗时或切页，只允许消费保护后重新采集的本笔确认画面。
         observe_confirmation()
         self.stopped()
+        if operation is not None and operation["phase"] == "retry_ready":
+            if self._dialog_balance(expected) != operation["retry"]["balance"]:
+                raise RuntimeError("重新开窗后余额不符，禁止重试")
+            if self.monotonic() >= deadline:
+                raise RuntimeError("重试确认余额核验超时，禁止提交")
+        elif (operation is not None and isinstance(self.last_frame, np.ndarray)
+              and self.last_frame.shape == (720, 1280, 3) and self.last_frame.dtype == np.uint8
+              and all(np.ptp(self.last_frame[425:458, x:x+105]) > 60 for x in (454, 733))):
+            self._submitted_dialog = self.last_frame[245:465, 450:850].copy()
+        self.stopped()
         gesture={"point":[770,525],"duration_ms":150,"attempts":1,"succeeded":None}
         if operation is not None:
             operation["observations"]["confirmation_verified"]=self.observation
@@ -650,14 +813,17 @@ class ExchangeUI:
         operation=self.operation
         if operation is not None and operation["phase"]!="submitted":
             raise RuntimeError("结果页缺少本笔唯一提交凭据")
-        observed = self.stable("draw_result", self.reader.draw_result, attempts=200)
+        original = (self._submitted_dialog if operation is not None and "retry" not in operation
+                    and operation.get("submit_gesture", {}).get("succeeded") is True else None)
+        observed = self.stable("draw_result", self.reader.draw_result, attempts=200,
+                               original_dialog=original)
         if (expected_currency is None and observed is not True) or (expected_currency is not None and observed != expected_currency):
             raise RuntimeError("抽取结果余额不符，保留未决账本并禁止重试")
         if operation is not None:
             operation["phase"]="result_verified"
             operation["observations"]["result_verified"]=self.observation
         # 结果左侧是“再次交换”消费按钮，唯一可关闭按钮位于右侧。
-        self.click(1068, 648)
+        self.close_verified("draw_result", self.reader.draw_result, observed, (1068, 648), (660, 185, 475, 300))
         if emptied is not None:
             self.wait_new_box((emptied.box, 0, emptied.total, 0, expected_currency), expected_currency)
         else:
@@ -700,7 +866,7 @@ class ExchangeUI:
         return self.wait_new_box((before.box, before.remaining, before.total, before.special, before.currency), before.currency)
 
     def wait_new_box(self, before, expected_currency):
-        """被动等精确下一箱；兼容成功提示，最多关闭一次，不发送重置输入。"""
+        """被动等精确下一箱；仅在同一成功提示持续稳定时补点关闭。"""
         self.stage = "reset_result"
         expected = (before[0] + 1, before[2], before[2], 1, expected_currency)
         previous = None
@@ -709,8 +875,10 @@ class ExchangeUI:
         for _ in range(100):
             self.stopped()
             self.capture_new()
+            self._retry_close()
             try:
                 if self.reader.page(self.last_frame, "main"):
+                    self.closing = None
                     observed = self.reader.main(self.last_frame)
                     if observed != expected:
                         raise ValueError("新礼物箱箱号、容量、特别礼物或余额尚未核实")
@@ -723,10 +891,10 @@ class ExchangeUI:
                         raise ValueError("已重置提示未完整识别")
                     marker = ("reset_done", True)
                     if previous == marker and not acknowledged:
-                        # 点击前记为已发，超时、重复提示或旧帧都不能导致第二次点击。
+                        self.closing = None
                         acknowledged = True
                         self.stage = "reset_done_ack"
-                        self.click(640, 448)
+                        self.close_verified("reset_done", self.reader.reset_done, True, (640, 448), (365, 231, 519, 166))
                         self.stage = "reset_result"
                         previous = None
                     else:
@@ -748,7 +916,9 @@ class ExchangeUI:
             if self.last_frame is not None:
                 imwrite_unicode(folder / "failure.png", self.last_frame)
             (folder / "failure.json").write_text(json.dumps({"stage": self.stage, "error": str(error),
-                "readings": self.reader.readings, "navigation":self.navigation,"operation":self.operation}, ensure_ascii=False, indent=2), encoding="utf-8")
+                "readings": self.reader.readings, "navigation":self.navigation,"operation":self.operation,
+                "closing":({key:self.closing[key] for key in ("page", "point", "attempts", "stable_frames", "blocked")}
+                           if self.closing is not None else None)}, ensure_ascii=False, indent=2), encoding="utf-8")
             return str(folder)
         except Exception:
             return "诊断保存失败"
