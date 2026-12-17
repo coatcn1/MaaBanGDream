@@ -12,12 +12,12 @@
 
 |路径|用途与写入边界|
 |---|---|
-|`D:\Documents\workplace\MaaBanGDream`|唯一源码仓库，项目修改均在此|
+|`D:\Documents\workplace\MaaBanGDream`|唯一源码仓库|
 |`D:\Documents\workplace\.tools\MFAAvalonia-profile-v3`|开发运行目录，仅脚本部署，不提交|
 |`D:\Documents\workplace\MFAAvalonia`|定制MFA源码，独立分支、提交和验证|
 |用户正式安装目录|默认只读；无明确授权不得部署候选或改配置|
 
-MFA不读源码目录；改`agent/`、`resource/`或`interface.json`后用`.\scripts\launch-mfa.ps1`同步并重启开发MFA；修复随原命令生效，无需额外参数或环境变量。
+改`agent/`、`resource/`或`interface.json`后用原命令`.\scripts\launch-mfa.ps1`同步重启开发MFA，无需额外参数或环境变量。
 
 ## 固定运行环境
 - Python：`D:\Documents\workplace\.tools\Miniconda3\envs\maabangdream\python.exe`。
@@ -94,15 +94,16 @@ Realtime：取证→必要独立审查→最小实现→定向测试→离线rep
 ### 开演与时间轴
 - 须本局证据证明：准备页→黑场→最终封面→完整演奏场→可选协力等待弹窗消失→首音；准备页静态生命条/判定线不触发首拍。
 - 有异步序号/复用标志时Native首音只用新截图；旧帧不按新轮询时间推进稳定窗口/grace或改插值参考。无元数据的直接调用保留兼容路径。
-- Native启动前冻结首音锚点/Profile timing offset；本局FAST/SLOW不重写偏移。设备jlog漂移不等于游戏判定相位。
+- Native启动前冻结首音锚点/Profile timing offset；本局FAST/SLOW不改偏移。jlog漂移≠判定相位。
 - Native逐块延迟校准仅改未编译未来切片；改残差/等待成本/设备时钟校正前，用真实jlog/trace有符号分段对齐，不只看绝对百分位。
 - 游戏相位恢复须本局可信画面；自动匹配另须开场基准/可辨谱面结构/多新帧一致；执行漂移归零不代替游戏对齐。视觉/判定反馈共用仲裁，不重复叠加或撤销别来源请求，保留执行回执/触点/未来切片门禁。分析复用截图及有界后台队列；证据失效/观察器故障只降级，不停演奏。
 - MuMu Native曾有逐局客户机时钟速率偏斜，须当前环境复核；历史Legacy分工不硬禁Native。用户选Native时两端按引擎/匹配Profile验证，时钟/首音证据分设备记录。
 
 ### 输入与触点
-- 截图/检测/跟踪/派发热路径不阻塞等待或同步ADB前台查询。
-- Native停止须本轮全触点`UP → commit → reset → commit`完整发送、请求后连续jlog及本地/设备清理才确认`release_confirmed=true`；历史`r`、断线、kill不替代，只证明协议清理。
-- 仅用户明确授权、独立预审固定摘要证明旧会话全程无触点、日志完整、原owner/运输终止且同实例新boot，才走`no-touch-recovery`：核原双owner，共享互斥下预留新双锁、归档原锁、审计续做；不冒充旧代UP。可能触点/缺证/变身份仍须同代全UP，禁通用删锁/重启回收。
+- 实时热路径禁阻塞或同步ADB查前台。
+- Native停止须本轮全触点`UP → commit → reset → commit`完整发送、请求后连续jlog及两端清理才认`release_confirmed=true`；仅证协议清理，旧`r`/断线/kill无效。
+- 非演出控制器创建失败，独立核实无输入、进程已退、同设备双owner一致，互斥归档双锁，无需另授权或重启。
+- Native `no-touch-recovery`须明确授权、独立预审固定摘要证实全程无触点、完整日志、旧owner/运输终止、同实例新boot。核双owner，互斥预留新双锁、归档旧锁、审计续做，不冒充旧代UP。可能触点/缺证/变身份须同代全UP，禁通用删锁/重启回收。
 - Legacy HOLD/Slide仅由连续轨迹和离散拓扑事件建立；长条头DOWN后抑制同轨重复TAP。
 - 普通紫色外圈非FLICK；仅成组同向粉色箭头/折线才升级FLICK。
 - 密集同轨不按固定宽度合并，阈值随透视/音符头尺寸缩放。
