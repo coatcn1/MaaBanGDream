@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
 from dataclasses import dataclass
-import os
 from pathlib import Path
 import re
 import time
@@ -15,7 +13,7 @@ import numpy as np
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
 
-from .exchange_shop_policy import BoxState, MAX_EXACT_BUDGET, decide, validate_draw, validate_reset
+from .exchange_shop_policy import BoxState, decide, validate_draw, validate_reset, locked_draw_is_certain
 from .song_title_ocr import recognize_song_title
 from .vision_io import imread_unicode, imwrite_unicode
 
@@ -104,8 +102,6 @@ class ExchangeBudget:
                 raise ValueError("自动预算缺少可信初始余额")
             limits=[initial_currency//10]
         total=min(limits)
-        if total > MAX_EXACT_BUDGET:
-            raise ValueError(f"本次预算过大，请将抽数或活动币预算设为{MAX_EXACT_BUDGET}抽以内")
         return cls(source,total)
 
     @property
@@ -133,6 +129,7 @@ class ExchangeReader:
         self.ocr = ocr
         self.readings = {}
         self.read_currency = True
+        self._text_cache = {}
         self.templates = {}
         for name in REGIONS:
             for base in (ROOT / "resource/image", ROOT / "resource/resource/image"):
@@ -167,6 +164,15 @@ class ExchangeReader:
 
     def text(self, image, key, roi):
         self.stopped()
+        x, y, w, h = roi
+        cacheable = (isinstance(image, np.ndarray) and not key.startswith(("initial_currency", "confirm_before", "confirm_after", "result_currency")))
+        pixels = image[y:y+h, x:x+w].copy() if cacheable else None
+        cached = self._text_cache.get(key)
+        # 只复用同一字段、同一识别器且逐像素完全一致的成功读数；变化或低置信必须重读。
+        if cacheable and cached is not None and cached[0] == roi and cached[1] is self.ocr and np.array_equal(cached[2], pixels):
+            self.readings[key] = dict(cached[3])
+            self.stopped()
+            return cached[4]
         reading = self.ocr(image, roi=roi)
         self.readings[key] = {"roi": roi, "text": reading.text if reading else None,
                               "confidence": float(reading.confidence) if reading else None}
@@ -174,10 +180,28 @@ class ExchangeReader:
             raise ValueError(f"抽箱数字低置信：{key}")
         text = re.sub(r"\s+", "", reading.text)
         # 本地 OCR 字典会将单个数字带上 YAML 引号，只解除逐数字包装。
-        return re.sub(r"(['\"])([0-9])\1", r"\2", text)
+        text = re.sub(r"(['\"])([0-9])\1", r"\2", text)
+        if cacheable:
+            self._text_cache[key] = (roi, self.ocr, pixels, dict(self.readings[key]), text)
+        return text
+
+    def field_text(self, image, key, roi):
+        x, y, w, h = roi
+        for index, candidate in enumerate((roi, (x-2,y-2,w+4,h+4), (x-4,y-3,w+8,h+6))):
+            self.readings.pop(key, None)
+            try:
+                return self.text(image, key, candidate)
+            except ValueError:
+                reading = self.readings.get(key)
+                # 只为完整字段的低置信结果增加留白；识别器异常与高置信非法值不由备选掩盖。
+                if reading is None or reading["confidence"] is not None and reading["confidence"] >= .90 or index == 2:
+                    raise
+            finally:
+                self.stopped()
+        raise ValueError(f"抽箱字段未确认：{key}")
 
     def ratio(self, image, key, roi, totals):
-        text = self.text(image, key, roi)
+        text = self.field_text(image, key, roi)
         match = re.fullmatch(r"([0-9]{1,3})/([0-9]{1,3})", text)
         if not match:
             raise ValueError(f"抽箱比例格式无效：{key}={text}")
@@ -189,7 +213,7 @@ class ExchangeReader:
     def main(self, image):
         if not self.page(image, "main"):
             raise ValueError("当前不是已确认的交换所主页面")
-        box_text = self.text(image, "box", (666, 184, 103, 39))
+        box_text = self.field_text(image, "box", (666, 184, 103, 39))
         match = re.fullmatch(r"第([0-9]{1,5})箱", box_text)
         if not match or int(match[1]) < 1:
             raise ValueError("箱号读取失败")
@@ -362,10 +386,6 @@ class ExchangeReader:
 
 
 class ExchangeUI:
-    # 输入协议只在各自真实页面签名通过后可用，未知弹窗仍不发送确认。
-    consumption_verified = True
-    reset_verified = True
-
     def __init__(self, context, *, reader=None, capture=capture_image, sleep=time.sleep, monotonic=time.monotonic):
         self.context, self.capture, self.sleep = context, capture, sleep
         self.monotonic=monotonic
@@ -378,6 +398,8 @@ class ExchangeUI:
         self.capture_sequence = None
         self._submitted_dialog = None
         self.closing = None
+        self._stable_main = None
+        self._last_full_pool = None
 
     def capture_new(self):
         self.stopped()
@@ -428,6 +450,7 @@ class ExchangeUI:
         self.reader.read_currency=bool(automatic)
         initial=self.stable("main",self.reader.main)[4] if automatic else None
         self.reader.read_currency=False
+        self._stable_main = None
         return initial
 
     def stopped(self):
@@ -439,14 +462,25 @@ class ExchangeUI:
             attempts = max(attempts, 40)
         previous = None
         error = "页面未送达"
+        original_since = self.monotonic()
+        original_frames = 0
         for _ in range(attempts):
             self.stopped()
             self.capture_new()
-            if original_dialog is not None and not self._same_dialog(original_dialog):
-                # 见过一次转场或未知页，就不能再把后续相似弹窗当成原窗。
-                original_dialog = None
+            if original_dialog is not None:
+                if not self._same_dialog(original_dialog):
+                    # 见过一次转场或未知页，就不能再把后续相似弹窗当成原窗。
+                    original_dialog = None
+                else:
+                    original_frames += 1
+                    if original_frames >= 5 and self.monotonic()-original_since >= 3.0:
+                        self.stopped()
+                        raise _DrawDialogUnchanged("抽箱draw_result未稳定：持续3秒仍为原交换确认窗")
             try:
                 if not self.reader.page(self.last_frame, page):
+                    if page == "draw_result":
+                        from .exchange_shop_navigation import try_skip_animation
+                        try_skip_animation(self)
                     self._retry_close()
                     raise ValueError("页面签名不匹配")
                 self.closing = None
@@ -454,18 +488,21 @@ class ExchangeUI:
                 value = read(self.last_frame) if read else True
                 self.stopped()
                 if previous == value:
+                    if page == "main" and read == getattr(self.reader, "main", None):
+                        self._stable_main = (self.observation, value)
                     return value
                 previous = value
             except ValueError as exc:
                 error, previous = str(exc), None
             self.stopped()
-            self.sleep(.15)
+            self.sleep(.05 if previous is not None else .15)
         self.stopped()
         if original_dialog is not None:
             raise _DrawDialogUnchanged("抽箱draw_result未稳定：仍停留在原交换确认窗")
-        raise RuntimeError(f"抽箱{page}未稳定：{error}；OCR={self.reader.readings}")
+        raise RuntimeError(f"抽箱{page}未稳定：{error}")
 
     def click(self, x, y):
+        self._stable_main = None
         self.stopped()
         require_game_foreground(self.context.tasker.controller)
         self.stopped()
@@ -474,10 +511,11 @@ class ExchangeUI:
         job.wait()
         self.stopped()
         if not job.succeeded:
-            raise RuntimeError("抽箱输入作业失败，保留未决并禁止重复消费")
+            raise RuntimeError("抽箱输入作业失败，本轮停止且不重复消费")
 
     def close_verified(self, page, read, value, point, region):
         """关闭已核页面；补点只授权同一页，绝不重发消费输入。"""
+        self._stable_main = None
         x, y, w, h = region
         frame = self.last_frame
         snapshot = (frame[y:y+h, x:x+w].copy() if isinstance(frame, np.ndarray)
@@ -530,14 +568,14 @@ class ExchangeUI:
         job.wait()
         self.stopped()
         if not job.succeeded:
-            raise RuntimeError("抽箱关闭输入作业失败，保留未决")
+            raise RuntimeError("抽箱关闭输入作业失败，本轮停止")
         try:
             log_task("交换所抽箱", "导航", "WARN",
                      f"关闭页={closing['page']} 关闭点击={closing['attempts']}/4，已核同一页面及内容未变")
         except Exception:
             pass
 
-    def open_from_main(self, page, read, before, point, *, available=None):
+    def open_from_main(self, page, read, before, point, *, available=None, verify_main=None):
         """仅重试未送达的非消费入口；每次重发都重新确认原主页面。"""
         self.stopped()
         # 清除上一箱内容等旧 OCR，失败诊断只记录本次导航实际读取的证据。
@@ -549,8 +587,9 @@ class ExchangeUI:
             self.stopped()
             self.capture_new()
 
-        def same_main():
-            observed = self.reader.main(self.last_frame)
+        def same_main(*, for_retry=False):
+            # 按压态报价可能被点击特效遮挡；等待在途弹窗只核原奖池，真正重发才核报价。
+            observed = (verify_main if for_retry and verify_main else self.reader.main)(self.last_frame)
             self.navigation["last_main"] = observed
             if observed != before:
                 raise RuntimeError("入口导航期间主页面已变化，禁止重发入口")
@@ -566,6 +605,7 @@ class ExchangeUI:
                          f"目标={page} 入口点击={attempt}/3 已核原主页面={before}")
             except Exception:
                 pass
+            self._stable_main = None
             self.click(*point)
             previous = None
             retry_allowed = True
@@ -595,7 +635,7 @@ class ExchangeUI:
                     error, previous, retry_allowed = "曾出现未知页面，仅等待目标送达", None, False
                     self.navigation["retry_blocked_reason"] = "曾出现未知页面"
                 self.stopped()
-                self.sleep(.15)
+                self.sleep(.05 if previous is not None else .15)
             if not retry_allowed or attempt == 3:
                 break
             # 不能拿等待窗口里的历史帧授权重发；额外核对两张全新的原主页面。
@@ -607,22 +647,19 @@ class ExchangeUI:
                 if not self.reader.page(self.last_frame, "main"):
                     raise RuntimeError("重发入口前页面未知，禁止重发入口")
                 try:
-                    same_main()
+                    same_main(for_retry=True)
                 except ValueError as exc:
                     raise RuntimeError("重发入口前主页面读数未确认，禁止重发入口") from exc
                 if index == 0:
                     self.stopped()
                     self.sleep(.15)
-        raise RuntimeError(f"抽箱{page}入口未稳定：{error}；导航={self.navigation}；本次OCR={self.reader.readings}")
+        if page == "draw_confirm":
+            raise RuntimeError("抽箱确认窗入口未稳定，本轮未提交，可重新启动任务")
+        raise RuntimeError(f"抽箱{page}入口未稳定：{error}")
 
     def check_settings(self):
-        self.stage = "settings"
-        before = self.main_ready()
-        settings = self.open_from_main("settings", self.reader.settings, before, (1068, 127))
-        self.close_verified("settings", self.reader.settings, settings, (640, 603), (181, 76, 920, 475))
-        self.stable("main", self.reader.main)
-        if settings != (True, True):
-            raise RuntimeError("请先手动关闭礼物箱设置中的“全部交换”和“获得特别礼物时自动停止”")
+        from .exchange_shop_navigation import check_settings
+        check_settings(self)
 
     def read_state(self):
         self.stage = "read_state"
@@ -632,11 +669,41 @@ class ExchangeUI:
         after = self.stable("main", self.reader.main)
         if before != after or (before[1], before[2], before[3]) != (contents[0], contents[1], contents[3]):
             raise RuntimeError("主页面与内容页读数冲突，禁止消费")
-        self.current_state = BoxState(before[0], before[1], before[2], contents[2], before[3], before[4]).validate()
+        observed = BoxState(before[0], before[1], before[2], contents[2], before[3], before[4]).validate()
+        known = self._last_full_pool
+        if known is not None and (known.box, known.total) == (observed.box, observed.total):
+            removed = known.remaining-observed.remaining
+            if (removed < 0 or observed.cans > known.cans or observed.special > known.special
+                    or known.cans-observed.cans+known.special-observed.special > removed):
+                raise RuntimeError("内容页与上次实读奖池冲突，禁止消费")
+        self._last_full_pool = observed
+        self.current_state = observed
         return self.current_state
 
+    def read_after_draw(self, before, amount, budget):
+        self.stopped()
+        operation = self.operation
+        if (operation is None or operation["phase"] != "result_closed" or operation["action"] != "draw"
+                or operation["before"] != before.__dict__ or operation["amount"] != amount):
+            raise RuntimeError("抽后读取缺少本笔结果关闭凭据")
+        known = self._last_full_pool
+        if (amount < before.remaining and known is not None
+                and (known.box, known.total) == (before.box, before.total)):
+            observed = self.main_ready()
+            if locked_draw_is_certain(observed[1], observed[3], budget):
+                candidate = BoxState(observed[0], observed[1], observed[2], None, observed[3], observed[4])
+                validate_draw(before, candidate, amount)
+                # 未读火罐只授权下一轮必然继续抽的状态，不当作完整内容页证据。
+                self.current_state = candidate
+                operation["contents_read"] = {"skipped": True, "reason": "locked_unique_draw",
+                                              "remaining_budget": budget, "observation": self.observation}
+                return candidate
+        operation["contents_read"] = {"skipped": False}
+        return self.read_state()
+
     def main_ready(self):
-        before = self.stable("main", self.reader.main)
+        before = (self._stable_main[1] if self._stable_main is not None
+                  and self._stable_main[0] == self.observation else self.stable("main", self.reader.main))
         if before[1] == 0:
             # 空箱只有自动送达，不把短暂旧空箱当成手动重置授权。
             return self.wait_new_box(before, before[4])
@@ -665,7 +732,7 @@ class ExchangeUI:
         return before
 
     def _reopen_after_missed_draw(self, expected):
-        """取消旧窗后核实未扣款且奖池未变化，仍用同一笔预留。"""
+        """取消旧窗后核实未扣款且奖池未变化，仍用本轮同一笔操作。"""
         operation = self.operation
         before = self.current_state
         self.stage = "draw_retry"
@@ -683,7 +750,8 @@ class ExchangeUI:
             raise RuntimeError("取消交换确认窗失败，禁止重试")
         # 必须经过原主页面、内容页再回原主页面，冻结截图不能授权补发。
         self.stable("main", self.reader.main)
-        if self.read_state() != before:
+        pool = self.read_state()
+        if any(value is not None and getattr(pool, key) != value for key, value in before.__dict__.items()):
             raise RuntimeError("抽箱奖池已变化，禁止重试")
         self.stage = "draw_retry"
         original_main = (before.box, before.remaining, before.total, before.special, before.currency)
@@ -693,9 +761,12 @@ class ExchangeUI:
                 raise RuntimeError("抽箱余额或箱号已变化，禁止重试")
             self.stopped()
         operation["retry"] = {"balance": balance, "verified_at": self.observation,
+                              "pool": pool.__dict__,
                               "first_gesture": operation["submit_gesture"],
                               "first_stability": operation["submit_stability"],
                               "first_submitted": operation["observations"]["submitted"]}
+        # 重试复核的完整读数另存证据，不改写本笔原始 before 或预算身份。
+        self.current_state = before
         operation["phase"] = "retry_ready"
         try:
             log_task("交换所抽箱", "导航", "WARN", "原确认窗未关闭，已核实余额和奖池未变，重新开窗重试 1/1")
@@ -725,13 +796,21 @@ class ExchangeUI:
             self.finish_draw_result(expected_currency, emptied)
 
     def _open_draw(self, before, amount):
-        if self.stable("main", self.reader.main) != (before.box, before.remaining, before.total, before.special, before.currency):
+        current = (before.box, before.remaining, before.total, before.special, before.currency)
+        def main_and_offer(frame):
+            return self.reader.main(frame), self.reader.draw_offer(frame)
+        observed, offer = self.stable("main", main_and_offer)
+        if observed != current:
             raise RuntimeError("抽取前主页面已变化，拒绝消费")
-        offer = self.stable("main", self.reader.draw_offer)
         if offer != (amount, amount * 10):
             raise RuntimeError("抽取按钮数量或费用与计划冲突")
-        self.click(1025, 618)
-        confirmation = self.stable("draw_confirm", self.reader.draw_confirmation)
+        def checked_main(frame):
+            observed = self.reader.main(frame)
+            if self.reader.draw_offer(frame) != offer:
+                raise RuntimeError("抽取按钮数量或费用已变化，禁止重发入口")
+            return observed
+        confirmation = self.open_from_main("draw_confirm", self.reader.draw_confirmation, current,
+                                           (1025, 618), verify_main=checked_main)
         expected_currency=before.currency-amount*10 if before.currency is not None else None
         if confirmation != (amount, amount * 10, before.currency, expected_currency):
             raise RuntimeError("交换确认与本次预算或余额冲突，未发送确认")
@@ -807,7 +886,7 @@ class ExchangeUI:
             self.stopped()
         gesture["succeeded"]=bool(job.succeeded)
         if not gesture["succeeded"]:
-            raise RuntimeError("抽取提交手势作业失败，保留未决并禁止重复提交")
+            raise RuntimeError("抽取提交手势作业失败，本轮停止且不重复提交")
 
     def finish_draw_result(self, expected_currency, emptied=None):
         operation=self.operation
@@ -818,7 +897,7 @@ class ExchangeUI:
         observed = self.stable("draw_result", self.reader.draw_result, attempts=200,
                                original_dialog=original)
         if (expected_currency is None and observed is not True) or (expected_currency is not None and observed != expected_currency):
-            raise RuntimeError("抽取结果余额不符，保留未决账本并禁止重试")
+            raise RuntimeError("抽取结果余额不符，本轮停止且不重复确认")
         if operation is not None:
             operation["phase"]="result_verified"
             operation["observations"]["result_verified"]=self.observation
@@ -925,30 +1004,28 @@ class ExchangeUI:
 
 
 class ExchangeFlow:
-    def __init__(self, ui, options, *, journal=None, report=None):
+    def __init__(self, ui, options, *, report=None):
         self.ui, self.options = ui, validate_options(options)
-        self.journal, self.report = journal, report or (lambda text: log_task("交换所抽箱", "策略", "INFO", text))
+        self.report = report or (lambda text: log_task("交换所抽箱", "策略", "INFO", text))
         self.draws = 0
-        self.run_id=uuid4().hex
 
     def run(self):
         self.ui.stopped()
         automatic=not self.options["max_draws"] and not self.options["currency_budget"]
         initial_currency=self.ui.initialize_budget(automatic)
         self.budget=ExchangeBudget.from_options(self.options,initial_currency)
-        self.ui.check_settings()
+        if self.options["execute"]:
+            self.ui.check_settings()
         state = self.ui.read_state()
         while True:
             self.ui.stopped()
-            total = {"auto": state.total, "versus180": 180, "five230": 230}[self.options["mode"]]
-            if total != state.total:
-                raise RuntimeError("所选策略与实读箱容量冲突")
             budget = self.budget.remaining
             decision = decide(state, budget=budget, stopped=self.ui.stopped)
             action = {"reset":"换箱", "draw":"抽取", "stop":"结束", "wait":"等待自动换箱"}[decision.action]
             amount = str(decision.amount) if decision.action == "draw" else "不适用"
             limit = str(self.options["max_draws"]) if self.options["max_draws"] else "不限"
-            self.report(f"第{state.box}箱 x={state.remaining}/{state.total} y={state.cans}/10 "
+            cans = "未读" if state.cans is None else str(state.cans)
+            self.report(f"第{state.box}箱 x={state.remaining}/{state.total} y={cans}/10 "
                         f"special={state.special}/1 预算来源={self.budget.source} 可用预算={budget}抽 "
                         f"下一步={action} 数量={amount} "
                         f"{decision.reason}；每次抽取后重读并重算；"
@@ -961,155 +1038,30 @@ class ExchangeFlow:
                 return True
             if decision.action == "wait":
                 raise RuntimeError("空箱自动换箱未送达，禁止发送重置输入")
-            if not self.ui.consumption_verified:
-                raise RuntimeError("消费与换箱页面尚未获得真实样本验证；已在消费输入前停止，请使用预览")
-            if decision.action == "reset" and not getattr(self.ui, "reset_verified", False):
-                raise RuntimeError("策略要求换箱；换箱确认页面尚未验证，已在换箱输入前停止")
-            if self.journal is None:
-                raise RuntimeError("缺少消费未决保护，拒绝执行")
             self.ui.stopped()
-            self.journal.check_unresolved()
             if decision.action=="draw":
                 self.budget.snapshot(decision.amount)
-            operation_id=self.journal.reserve(state, decision, budget=self.budget.snapshot(),run_id=self.run_id)
-            self.ui.begin_operation(operation_id,state,decision,self.budget.snapshot())
+            self.ui.begin_operation(uuid4().hex,state,decision,self.budget.snapshot())
             if decision.action == "draw":
                 self.ui.draw_once(decision.amount)
             else:
                 self.ui.reset_once()
             self.ui.stopped()
-            after = self.ui.read_state()
+            read_after_draw = getattr(self.ui, "read_after_draw", None)
+            after = (read_after_draw(state, decision.amount, self.budget.remaining-decision.amount)
+                     if decision.action == "draw" and callable(read_after_draw) else self.ui.read_state())
             if decision.action == "draw":
                 validate_draw(state, after, decision.amount)
             else:
                 validate_reset(state, after)
             self.ui.stopped()
             spent=decision.amount if decision.action=="draw" else 0
-            receipt=self.ui.complete_operation(after)
-            self.journal.confirm(after,budget=self.budget.snapshot(spent),receipt=receipt)
+            self.ui.complete_operation(after)
+            self.budget.snapshot(spent)
             self.ui.commit_operation()
             self.budget.spent_draws+=spent
             self.draws+=spent
             state = after
-
-
-class ExchangeJournal:
-    def __init__(self, path=None):
-        self.path = Path(path or ROOT / "debug/exchange-shop/consumption.json")
-        self.pending = None
-
-    @contextmanager
-    def locked(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        lock = self.path.with_suffix(".lock")
-        try:
-            handle = lock.open("x", encoding="utf-8")
-        except FileExistsError as exc:
-            raise RuntimeError("抽箱消费锁已存在；请先核实另一任务或上次中断现场") from exc
-        try:
-            with handle:
-                handle.write(str(time.time_ns()))
-                handle.flush()
-            self.check_unresolved()
-            yield self
-        finally:
-            lock.unlink(missing_ok=True)
-
-    def check_unresolved(self):
-        if self.path.exists():
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            status = data.get("status")
-            if status == "resolved_not_executed":
-                resolution = data.get("resolution", {})
-                if (data.get("after") != data.get("before") or resolution.get("manual") is not True
-                        or not isinstance(resolution.get("evidence"), dict) or not resolution["evidence"]):
-                    raise RuntimeError("人工未执行核账缺少原始状态或审计证据")
-            elif status == "resolved_external_full_clear":
-                resolution = data.get("resolution", {})
-                expected = self._external_clear_resolution(data, BoxState(**data["after"]), resolution.get("evidence"))
-                if any(resolution.get(key) != value for key,value in expected.items()):
-                    raise RuntimeError("外部手动清空核账审计字段不完整")
-            elif status != "confirmed":
-                raise RuntimeError("上次抽箱消费或换箱结果未明，禁止自动重复；请保留现场与账本人工核对")
-
-    def _save(self, data):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(".tmp")
-        with temporary.open("w", encoding="utf-8") as handle:
-            handle.write(json.dumps(data, ensure_ascii=False, indent=2))
-            handle.flush()
-            os.fsync(handle.fileno())
-        temporary.replace(self.path)
-
-    def reserve(self, state, decision, *, budget=None, run_id=None):
-        self.pending = {"status": "pending", "before": state.__dict__, "decision": decision.__dict__,
-                        "created_ns": time.time_ns(),"operation_id":uuid4().hex,"run_id":run_id}
-        if budget is not None:
-            self.pending["budget"]=budget
-        self._save(self.pending)
-        return self.pending["operation_id"]
-
-    def confirm(self, state, *, budget=None, receipt=None):
-        if self.pending is None:
-            raise RuntimeError("缺少本次消费预留")
-        reserved_budget=self.pending.get("budget")
-        if reserved_budget is not None:
-            spent=self.pending["decision"]["amount"] if self.pending["decision"]["action"]=="draw" else 0
-            expected=reserved_budget | {"spent_draws":reserved_budget["spent_draws"]+spent,
-                "estimated_spent_currency":reserved_budget["estimated_spent_currency"]+spent*10,
-                "remaining_draws":reserved_budget["remaining_draws"]-spent}
-            if receipt is None or budget!=expected:
-                raise RuntimeError("本笔完成凭据或预算变更不完整，禁止确认")
-        if receipt is not None and (receipt.get("operation_id")!=self.pending.get("operation_id")
-                or receipt.get("phase")!="pool_verified" or receipt.get("before")!=self.pending["before"]
-                or receipt.get("after")!=state.__dict__):
-            raise RuntimeError("操作回执不属于本笔完整结果，禁止确认")
-        self._save(self.pending | {"status": "confirmed", "after": state.__dict__}
-                   | ({"budget":budget} if budget is not None else {})
-                   | ({"receipt":receipt | {"phase":"confirmed","run_id":self.pending["run_id"]}} if receipt is not None else {}))
-        self.pending = None
-
-    def resolve_not_executed(self, after, evidence):
-        """仅供人工核账调用；自动任务不推定未执行，也不清除原始预留。"""
-        after.validate()
-        data = json.loads(self.path.read_text(encoding="utf-8"))
-        if data.get("status") != "pending" or data.get("before") != after.__dict__:
-            raise RuntimeError("仅原始状态完全未变的未决操作可人工标记未执行")
-        if not isinstance(evidence, dict) or not evidence:
-            raise ValueError("人工核账必须保留主页面与内容页证据说明")
-        self._save(data | {"status":"resolved_not_executed", "after":after.__dict__,
-                          "resolution":{"manual":True, "evidence":evidence, "resolved_ns":time.time_ns()}})
-        self.pending = None
-
-    @staticmethod
-    def _external_clear_resolution(data, after, evidence):
-        before = BoxState(**data["before"]).validate()
-        after.validate()
-        if (data.get("decision", {}).get("action") != "reset" or before.special != 0 or before.remaining <= 0
-                or after.box != before.box+1 or after.total != before.total or after.remaining != before.total
-                or after.cans != 10 or after.special != 1
-                or before.currency is None or after.currency != before.currency-10*before.remaining):
-            raise RuntimeError("外部手动清空必须与原始未决换箱、下一满箱和精确扣款一致")
-        if not isinstance(evidence, dict) or evidence.get("operator_confirmed_manual_full_clear") is not True:
-            raise ValueError("缺少用户明确手动抽光原箱的声明")
-        for key in ("fresh_main_frames", "fresh_contents_frames"):
-            frames = evidence.get(key)
-            if (not isinstance(frames, list) or len(frames) < 2
-                    or any(not isinstance(path,str) or not path.strip() for path in frames)
-                    or len(set(frames)) != len(frames)):
-                raise ValueError("外部手动清空核账必须保留主页面与内容页各两张新帧路径")
-        return {"manual":True, "old_reset":"not_executed", "external_action":"manual_full_clear",
-                "actual_draws":before.remaining, "actual_cost":10*before.remaining, "evidence":evidence}
-
-    def resolve_external_full_clear(self, after, evidence):
-        """只核销用户明确手动抽光的旧未决换箱；不充当自动重试或成功回执。"""
-        data = json.loads(self.path.read_text(encoding="utf-8"))
-        if data.get("status") != "pending":
-            raise RuntimeError("仅原始未决操作可进行外部手动清空核账")
-        resolution = self._external_clear_resolution(data, after, evidence)
-        self._save(data | {"status":"resolved_external_full_clear", "after":after.__dict__,
-                          "resolution":resolution | {"resolved_ns":time.time_ns()}})
-        self.pending = None
 
 
 @AgentServer.custom_action("ExchangeShopConfigure")
@@ -1143,10 +1095,6 @@ class ExchangeShopRun(CustomAction):
                 raise ValueError("缺少当前任务抽箱配置")
             ui = ExchangeUI(context)
             options = _OPTIONS[task_id]
-            journal = ExchangeJournal()
-            if options["execute"]:
-                with journal.locked():
-                    return ExchangeFlow(ui, options, journal=journal).run()
             return ExchangeFlow(ui, options).run()
         except ScreenRefreshCancelled:
             return True
