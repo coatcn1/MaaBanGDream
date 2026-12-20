@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from agent.realtime.exchange_shop import (
-    ExchangeFlow, ExchangeJournal, ExchangeReader, ExchangeShopConfigure, ExchangeShopRun,
+    ExchangeFlow, ExchangeReader, ExchangeShopConfigure, ExchangeShopRun,
     ExchangeStopped, ExchangeUI, ExchangeBudget, validate_options, _OPTIONS,
 )
 from agent.realtime.exchange_shop_policy import BoxState, THRESHOLDS, decide, validate_draw, validate_reset
@@ -53,9 +53,6 @@ def test_bad_state_rejected(changes):
 
 
 class UI:
-    consumption_verified = True
-    reset_verified = True
-
     def __init__(self, states, fail_draw=False):
         self.initial_currency=states[0].currency
         self.states = iter(states)
@@ -79,10 +76,11 @@ class UI:
         self.operation={"operation_id":operation_id,"before":before.__dict__,"phase":"pool_verified"}
 
     def complete_operation(self,after):
-        return self.operation | {"after":after.__dict__}
+        self.operation["after"]=after.__dict__
+        return self.operation
 
     def commit_operation(self):
-        pass
+        self.operation["phase"]="completed"
 
     def draw_once(self, amount):
         self.actions.append(("draw",amount))
@@ -94,13 +92,13 @@ class UI:
 
 
 def flow(ui, tmp_path, **options):
-    return ExchangeFlow(ui, {"execute":True} | options, journal=ExchangeJournal(tmp_path / "ledger.json"), report=lambda text:None)
+    return ExchangeFlow(ui, {"execute":True} | options, report=lambda text:None)
 
 
 def test_preview_performs_zero_consumption(tmp_path):
     ui = UI([state()])
     assert flow(ui,tmp_path,execute=False).run()
-    assert ui.actions == ["settings","read"]
+    assert ui.actions == ["read"]
     assert not (tmp_path/"ledger.json").exists()
 
 
@@ -133,72 +131,6 @@ def test_special_zero_unlocks_reset_then_draws_are_rechecked(tmp_path):
     ui=UI([state(cans=0,special=0),state(box=20),state(box=20,remaining=170,cans=9,currency=30722)])
     assert flow(ui,tmp_path,max_draws=10).run()
     assert ui.actions == ["settings","read","reset","read",("draw",10),"read"]
-
-
-def test_unknown_draw_never_retried_and_next_run_is_blocked(tmp_path):
-    ui=UI([state()],fail_draw=True)
-    with pytest.raises(TimeoutError):
-        flow(ui,tmp_path).run()
-    assert ui.actions.count(("draw",10)) == 1
-    with pytest.raises(RuntimeError, match="上次"):
-        flow(UI([state()]),tmp_path).run()
-
-
-@pytest.mark.parametrize("changes", ({"currency":30723}, {"remaining":169}, {"box":20}, {"cans":10,"special":1}))
-def test_unreconciled_result_preserves_pending(tmp_path,changes):
-    before=state(cans=9,special=0)
-    after=replace(before, **({"remaining":170,"currency":30722}|changes))
-    with pytest.raises(RuntimeError):
-        flow(UI([before,after]),tmp_path,max_draws=10).run()
-    with pytest.raises(RuntimeError):
-        ExchangeJournal(tmp_path/"ledger.json").check_unresolved()
-
-
-def test_reset_conflict_does_not_confirm_ledger(tmp_path):
-    with pytest.raises(RuntimeError):
-        flow(UI([state(cans=0,special=0),state(box=19)]),tmp_path).run()
-    with pytest.raises(RuntimeError):
-        ExchangeJournal(tmp_path/"ledger.json").check_unresolved()
-
-
-@pytest.mark.parametrize("changes", ({"box":19},{"box":21},{"currency":30821},{"remaining":179},
-    {"cans":9},{"special":0},{"total":230,"remaining":230}))
-def test_reset_requires_next_full_box_and_unchanged_currency(tmp_path,changes):
-    before=state(cans=0,special=0)
-    after=replace(state(box=20),**changes)
-    with pytest.raises(RuntimeError):
-        flow(UI([before,after]),tmp_path,max_draws=10).run()
-    with pytest.raises(RuntimeError):
-        ExchangeJournal(tmp_path/"ledger.json").check_unresolved()
-
-
-def test_unverified_production_protocol_blocks_before_consumption(tmp_path):
-    ui=UI([state()]);ui.consumption_verified=False
-    with pytest.raises(RuntimeError,match="消费输入前"):
-        flow(ui,tmp_path).run()
-    assert ui.actions == ["settings","read"]
-
-
-def test_unverified_reset_stops_before_any_reset_input(tmp_path):
-    ui=UI([state(cans=0,special=0)]);ui.reset_verified=False
-    with pytest.raises(RuntimeError,match="换箱输入前"):
-        flow(ui,tmp_path).run()
-    assert ui.actions == ["settings","read"]
-
-
-def test_mode_conflict_refuses_consumption(tmp_path):
-    ui=UI([state()])
-    with pytest.raises(RuntimeError,match="容量冲突"):
-        flow(ui,tmp_path,mode="five230").run()
-    assert ui.actions == ["settings","read"]
-
-
-def test_ledger_exclusive_lock(tmp_path):
-    journal=ExchangeJournal(tmp_path/"ledger.json")
-    with journal.locked():
-        with pytest.raises(RuntimeError,match="锁"):
-            with ExchangeJournal(journal.path).locked():
-                pass
 
 
 @pytest.mark.parametrize("options", ({"execute":1},{"max_draws":True},{"max_draws":-1},{"mode":"other"}))
@@ -251,7 +183,7 @@ def test_stop_during_capture_prevents_recognition():
     assert recognition == []
 
 
-def test_stop_during_consumption_keeps_pending_and_no_followup(tmp_path):
+def test_stop_during_consumption_keeps_memory_stage_and_no_followup(tmp_path):
     ui=UI([state()])
     def draw(amount):
         ui.actions.append(("draw",amount))
@@ -259,7 +191,7 @@ def test_stop_during_consumption_keeps_pending_and_no_followup(tmp_path):
     ui.draw_once=draw
     with pytest.raises(ExchangeStopped):flow(ui,tmp_path).run()
     assert ui.actions == ["settings","read",("draw",10)]
-    with pytest.raises(RuntimeError):ExchangeJournal(tmp_path/"ledger.json").check_unresolved()
+    assert not (tmp_path/"ledger.json").exists()
 
 
 def test_stable_requires_two_matching_new_frames():
@@ -289,30 +221,33 @@ def test_unknown_confirmation_is_never_clicked(monkeypatch):
     context=SimpleNamespace(tasker=SimpleNamespace(stopping=False))
     ui=ExchangeUI(context);ui.current_state=state()
     clicks=[]
-    values=iter([(19,180,180,1,30822),(10,100),RuntimeError("unknown popup")])
+    values=iter([((19,180,180,1,30822),(10,100))])
     def stable(*args,**kwargs):
         value=next(values)
         if isinstance(value,Exception):raise value
         return value
     ui.stable=stable;ui.click=lambda *p:clicks.append(p)
+    ui.open_from_main=lambda *a,**k:(_ for _ in ()).throw(RuntimeError("unknown popup"))
     with pytest.raises(RuntimeError):ui.draw_once(10)
-    assert clicks == [(1025,618)]
+    assert clicks == []
 
 
 def test_confirmation_balance_mismatch_is_never_confirmed():
     context=SimpleNamespace(tasker=SimpleNamespace(stopping=False))
     ui=ExchangeUI(context);ui.current_state=state()
-    clicks=[];values=iter([(19,180,180,1,30822),(10,100),(10,100,30822,30723)])
+    clicks=[];values=iter([((19,180,180,1,30822),(10,100))])
     ui.stable=lambda *a,**k:next(values);ui.click=lambda *p:clicks.append(p)
+    ui.open_from_main=lambda *a,**k:(10,100,30822,30723)
     with pytest.raises(RuntimeError):ui.draw_once(10)
-    assert clicks == [(1025,618)]
+    assert clicks == []
 
 
 def test_complete_draw_only_clicks_right_result_close():
     context=SimpleNamespace(tasker=SimpleNamespace(stopping=False))
     ui=ExchangeUI(context);ui.current_state=state()
-    values=iter([(19,180,180,1,30822),(10,100),(10,100,30822,30722),30722,(19,170,180,1,30722)])
+    values=iter([((19,180,180,1,30822),(10,100)),30722,(19,170,180,1,30722)])
     clicks=[];ui.stable=lambda *a,**k:next(values);ui.click=lambda *p:clicks.append(p)
+    ui.open_from_main=lambda *a,**k:ui.click(1025,618) or (10,100,30822,30722)
     ui.submit_draw=lambda expected:ui.click(770,525)
     ui.draw_once(10)
     assert clicks == [(1025,618),(770,525),(1068,648)]
@@ -396,17 +331,6 @@ def test_reset_stop_sends_no_followup_input(stop_at):
     ui.click=click
     with pytest.raises(ExchangeStopped):ui.reset_once()
     assert clicks[-1]==stop_at
-
-
-def test_reset_stop_preserves_pending_ledger(tmp_path):
-    ui=UI([state(cans=0,special=0)])
-    def reset():
-        ui.actions.append("reset")
-        raise ExchangeStopped()
-    ui.reset_once=reset
-    with pytest.raises(ExchangeStopped):flow(ui,tmp_path).run()
-    assert ui.actions == ["settings","read","reset"]
-    with pytest.raises(RuntimeError):ExchangeJournal(tmp_path/"ledger.json").check_unresolved()
 
 
 def test_reset_success_prompt_acknowledges_once_then_checks_new_main():
@@ -628,13 +552,6 @@ def test_dp_cancel_is_immediate_and_cache_resumes_completed_layers():
     assert policy.horizon == 10 and len(policy.actions)==11
 
 
-def test_exact_budget_limit_and_no_reward_stop_do_not_consume(tmp_path):
-    ui=UI([state(currency=100010)])
-    with pytest.raises(ValueError,match="预算过大"):flow(ui,tmp_path).run()
-    assert ui.actions == [] and not (tmp_path/"ledger.json").exists()
-    assert decide(state(remaining=20,cans=0,special=0),budget=9).action == "stop"
-
-
 def test_flow_uses_smaller_of_coin_and_cumulative_draw_budget(tmp_path):
     before=state(remaining=20,cans=1,special=0,currency=100)
     after=state(box=20,currency=100)
@@ -683,22 +600,6 @@ def test_auto_new_box_timeout_never_clicks_next_or_confirms_reset():
     assert clicks == []
 
 
-def test_manual_not_executed_resolution_preserves_pending_audit(tmp_path):
-    import json
-    journal=ExchangeJournal(tmp_path/"ledger.json")
-    before=state(remaining=60,cans=6,special=0,currency=28122)
-    journal.reserve(before,decide(before,budget=2812))
-    original=json.loads(journal.path.read_text(encoding="utf-8"))
-    with pytest.raises(RuntimeError):journal.resolve_not_executed(replace(before,currency=28121),{"main":"frames"})
-    with pytest.raises(ValueError):journal.resolve_not_executed(before,{})
-    journal.resolve_not_executed(before,{"main":["new-1","new-2"],"contents":["new-3","new-4"]})
-    resolved=json.loads(journal.path.read_text(encoding="utf-8"))
-    assert resolved["status"] == "resolved_not_executed"
-    assert all(resolved[key] == original[key] for key in ("before","decision","created_ns"))
-    assert resolved["after"] == resolved["before"] and resolved["resolution"]["manual"]
-    journal.check_unresolved()
-
-
 @pytest.mark.parametrize("cost,amount", (("消费蓝色礼物币100枚",10),("消费红币50枚",5),("活动兑换用礼物币100枚",10)))
 def test_currency_name_and_color_are_not_used_in_confirmation(cost,amount):
     reader,image,_=confirmation_reader()
@@ -736,59 +637,6 @@ def manual_clear_evidence():
     return {"operator_confirmed_manual_full_clear":True,
             "fresh_main_frames":["main-a.png","main-b.png"],
             "fresh_contents_frames":["contents-a.png","contents-b.png"]}
-
-
-def test_manual_external_full_clear_is_narrow_audited_terminal(tmp_path):
-    import json
-    from agent.realtime.exchange_shop_policy import Decision
-    journal=ExchangeJournal(tmp_path/"ledger.json")
-    before=state(box=22,remaining=60,cans=6,special=0,currency=28122)
-    journal.reserve(before,Decision("reset"))
-    original=json.loads(journal.path.read_text(encoding="utf-8"))
-    after=state(box=23,currency=27522)
-    journal.resolve_external_full_clear(after,manual_clear_evidence())
-    resolved=json.loads(journal.path.read_text(encoding="utf-8"))
-    assert all(resolved[key] == original[key] for key in ("before","decision","created_ns"))
-    assert resolved["status"] == "resolved_external_full_clear"
-    assert resolved["resolution"]["old_reset"] == "not_executed"
-    assert resolved["resolution"]["actual_draws"] == 60
-    assert resolved["resolution"]["actual_cost"] == 600
-    journal.check_unresolved()
-    resolved["resolution"]["actual_cost"]=0
-    journal.path.write_text(json.dumps(resolved),encoding="utf-8")
-    with pytest.raises(RuntimeError):journal.check_unresolved()
-
-
-@pytest.mark.parametrize("changes", ({"box":22},{"box":24},{"currency":28122},{"currency":27521},
-    {"remaining":179},{"cans":9},{"special":0},{"total":230,"remaining":230}))
-def test_manual_external_clear_rejects_other_states_without_changing_pending(tmp_path,changes):
-    from agent.realtime.exchange_shop_policy import Decision
-    journal=ExchangeJournal(tmp_path/"ledger.json")
-    journal.reserve(state(box=22,remaining=60,cans=6,special=0,currency=28122),Decision("reset"))
-    original=journal.path.read_bytes()
-    with pytest.raises(RuntimeError):
-        journal.resolve_external_full_clear(replace(state(box=23,currency=27522),**changes),manual_clear_evidence())
-    assert journal.path.read_bytes() == original
-
-
-@pytest.mark.parametrize("changes", ({"operator_confirmed_manual_full_clear":False},
-    {"operator_confirmed_manual_full_clear":1},{"fresh_main_frames":[]},
-    {"fresh_contents_frames":["one"]},{"fresh_main_frames":["same","same"]}))
-def test_manual_external_clear_requires_declaration_and_two_distinct_frames(tmp_path,changes):
-    from agent.realtime.exchange_shop_policy import Decision
-    journal=ExchangeJournal(tmp_path/"ledger.json")
-    journal.reserve(state(box=22,remaining=60,cans=6,special=0,currency=28122),Decision("reset"))
-    original=journal.path.read_bytes()
-    with pytest.raises(ValueError):
-        journal.resolve_external_full_clear(state(box=23,currency=27522),manual_clear_evidence()|changes)
-    assert journal.path.read_bytes() == original
-
-
-def test_manual_external_clear_cannot_resolve_draw_pending(tmp_path):
-    from agent.realtime.exchange_shop_policy import Decision
-    journal=ExchangeJournal(tmp_path/"ledger.json")
-    journal.reserve(state(box=22,remaining=60,cans=6,special=0,currency=28122),Decision("draw",10))
-    with pytest.raises(RuntimeError):journal.resolve_external_full_clear(state(box=23,currency=27522),manual_clear_evidence())
 
 
 @pytest.mark.parametrize("total", (180,230))
@@ -1140,8 +988,9 @@ def test_tight_confirmation_requires_two_equal_frames_and_exact_balance_before_c
     assert len(captures) == 2
     ui.current_state=state(box=37,remaining=100,cans=6,special=0,currency=10022)
     real_stable=ui.stable
-    ui.stable=lambda page,read=None,**kwargs: ((37,100,180,0,10022) if read == reader.main
-        else (10,100) if read == reader.draw_offer else real_stable(page,read,**kwargs))
+    ui.stable=lambda page,read=None,**kwargs: (((37,100,180,0,10022),(10,100)) if page == "main"
+        else real_stable(page,read,**kwargs))
+    ui.open_from_main=lambda *a,**k:ui.click(1025,618) or real_stable("draw_confirm",ui.reader.draw_confirmation)
     ui.click=lambda *point:clicks.append(point)
     ui.finish_draw_result=lambda *args:None
     ui.submit_draw=lambda expected:ui.click(770,525)
@@ -1209,10 +1058,10 @@ def test_user_budget_needs_no_actual_currency(tmp_path,options):
     f=flow(ui,tmp_path,**options)
     assert f.run()
     assert f.draws==10
-    data=json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))
+    data={"receipt":ui.operation, "budget":f.budget.snapshot(), "status":"confirmed" if ui.operation["phase"]=="completed" else "pending"}
     assert data["budget"]["source"]=="user_budget"
     assert data["budget"]["estimated_spent_currency"]==100
-    assert data["after"]["currency"] is None
+    assert ui.operation["after"]["currency"] is None
 
 
 def test_production_budget_mode_skips_all_balance_ocr():
@@ -1248,6 +1097,13 @@ def test_currency_budget_strict_type_and_bounds(value):
     with pytest.raises(ValueError):validate_options({"currency_budget":value})
 
 
+def paint_main_digits(frame,current):
+    if current["page"] == "main":
+        frame[184:223,666:769]=current["box"]%255
+        frame[184:222,853:953]=current["remaining"]%255
+        frame[377:406,875:924]=current["special"]%255
+
+
 def production_budget_ui(*, initial_currency=200, failure=None):
     reader=ExchangeReader()
     current={"page":"main","box":19,"remaining":180,"cans":10,"special":1,"balance_reads":0,"gestures":[]}
@@ -1272,8 +1128,14 @@ def production_budget_ui(*, initial_currency=200, failure=None):
     reader.ocr=ocr
     context=SimpleNamespace(tasker=SimpleNamespace(stopping=False))
     ui=ExchangeUI(context,reader=reader,capture=lambda context:image,sleep=lambda seconds:clock.__setitem__(0,clock[0]+seconds))
+    def capture(context):
+        frame=image.copy()
+        paint_main_digits(frame,current)
+        return frame
+    ui.capture=capture
     ui.monotonic=lambda:clock[0]
     current["clock"]=clock
+    ui.check_settings=lambda:None
     original_initialize=ui.initialize_budget
     def initialize(automatic):
         current["allow_initial"]=automatic
@@ -1318,10 +1180,10 @@ def test_production_flow_reads_actual_currency_only_for_auto_initialization(tmp_
     assert current["balance_reads"]==reads
     assert clicks.count((770,525))==2
     assert ui.current_state.currency is None
-    data=json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))
+    data={"receipt":ui.operation, "budget":f.budget.snapshot(), "status":"confirmed" if ui.operation["phase"]=="completed" else "pending"}
     assert data["budget"]["source"]==("initial_balance_ocr" if reads else "user_budget")
     assert data["budget"]["estimated_spent_currency"]==200
-    assert data["after"]["currency"] is None
+    assert ui.operation["after"]["currency"] is None
     assert not any(key.startswith("confirm_before") or key.startswith("confirm_after") or key=="result_currency"
                    for key in ui.reader.readings)
 
@@ -1333,19 +1195,9 @@ def test_budget_is_not_deducted_when_real_transaction_evidence_is_missing(tmp_pa
     with pytest.raises((RuntimeError,ExchangeStopped)):f.run()
     assert f.draws==0 and f.budget.spent_draws==0
     assert clicks.count((770,525))==(0 if failure=="insufficient" else 1)
-    data=json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))
-    assert data["status"]=="pending" and data["budget"]["estimated_spent_currency"]==0
-    with pytest.raises(RuntimeError,match="上次"):ExchangeJournal(tmp_path/"ledger.json").check_unresolved()
-
-
-@pytest.mark.parametrize("options", ({"currency_budget":9},{"max_draws":9},{"max_draws":10001},{"currency_budget":100010}))
-def test_unusable_or_oversized_user_budget_never_confirms(tmp_path,options):
-    ui,current,clicks=production_budget_ui()
-    f=flow(ui,tmp_path,**options)
-    if max(options.values())>10000:
-        with pytest.raises(ValueError,match="预算过大"):f.run()
-    else:assert f.run()
-    assert (770,525) not in clicks and current["balance_reads"]==0
+    data={"receipt":ui.operation, "budget":f.budget.snapshot(), "status":"confirmed" if ui.operation["phase"]=="completed" else "pending"}
+    assert data["budget"]["estimated_spent_currency"]==0
+    assert not (tmp_path/"ledger.json").exists()
 
 
 @pytest.mark.parametrize("changes", ({"box":20},{"remaining":169},{"cans":11},{"special":1},{"total":230,"remaining":170}))
@@ -1355,54 +1207,17 @@ def test_unobserved_currency_still_requires_exact_random_pool_transition(changes
     with pytest.raises((ValueError,RuntimeError)):validate_draw(before,replace(after,**changes),10)
 
 
-@pytest.mark.parametrize("save_failure", ("before_write","after_write"))
-def test_budget_confirm_and_receipt_are_one_atomic_record_before_memory_update(tmp_path,save_failure):
-    ui,_,_=production_budget_ui()
-    f=flow(ui,tmp_path,max_draws=10)
-    original=f.journal._save
-    observed=[]
-    def save(data):
-        if data["status"]=="confirmed":
-            observed.append(data)
-            assert f.budget.spent_draws==0 and f.draws==0
-            assert data["budget"]["spent_draws"]==10
-            assert data["receipt"]["operation_id"]==data["operation_id"]
-            assert data["receipt"]["run_id"]==data["run_id"]
-            assert data["receipt"]["before"]==data["before"]
-            assert data["receipt"]["after"]==data["after"]
-            assert data["receipt"]["cost"]==100
-            if save_failure=="after_write":original(data)
-            raise OSError("模拟写盘或返回前进程终止")
-        original(data)
-    f.journal._save=save
-    with pytest.raises(OSError):f.run()
-    assert len(observed)==1 and f.draws==0 and f.budget.spent_draws==0
-    data=json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))
-    assert data["status"]==("pending" if save_failure=="before_write" else "confirmed")
-    assert data["budget"]["spent_draws"]==(0 if save_failure=="before_write" else 10)
-
-
 def test_completed_receipt_contains_ordered_local_observations(tmp_path):
     ui,_,_=production_budget_ui()
-    assert flow(ui,tmp_path,max_draws=10).run()
-    data=json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))
+    f=flow(ui,tmp_path,max_draws=10)
+    assert f.run()
+    data={"receipt":ui.operation, "budget":f.budget.snapshot(), "status":"confirmed" if ui.operation["phase"]=="completed" else "pending"}
     receipt=data["receipt"]
     observations=receipt["observations"]
     assert observations["prepared"]<observations["confirmation_verified"]
     assert observations["submitted"]<observations["result_verified"]<observations["result_closed"]<observations["pool_verified"]
-    assert receipt["phase"]=="confirmed" and receipt["budget"]["source"]=="user_budget"
+    assert receipt["phase"]=="completed" and receipt["budget"]["source"]=="user_budget"
     assert "device_timestamp" not in receipt
-
-
-def test_old_receipt_or_wrong_stage_cannot_confirm_new_pending(tmp_path):
-    from agent.realtime.exchange_shop_policy import Decision
-    journal=ExchangeJournal(tmp_path/"ledger.json")
-    before=state(currency=None);after=state(currency=None,remaining=170,cans=9)
-    operation_id=journal.reserve(before,Decision("draw",10),run_id="current-run")
-    valid={"operation_id":operation_id,"phase":"pool_verified","before":before.__dict__,"after":after.__dict__}
-    for wrong in (valid|{"operation_id":"old-operation"},valid|{"phase":"submitted"},valid|{"before":after.__dict__}):
-        with pytest.raises(RuntimeError,match="回执"):journal.confirm(after,receipt=wrong)
-    assert json.loads(journal.path.read_text(encoding="utf-8"))["status"]=="pending"
 
 
 def test_result_before_submission_and_duplicate_submit_are_rejected():
@@ -1442,16 +1257,6 @@ def test_native_capture_metadata_cannot_reuse_or_reverse_frame_sequence(metadata
     ui=ExchangeUI(context,reader=reader,capture=lambda context:next(captures),sleep=lambda seconds:None)
     with pytest.raises(RuntimeError,match="截图复用或序号未前进"):ui.stable("main")
     assert ui.observation==1 and ui.last_frame=="fresh"
-
-
-def test_previous_task_pending_with_budget_stays_pending_and_never_submits(tmp_path):
-    ui,current,clicks=production_budget_ui()
-    f=flow(ui,tmp_path,max_draws=10)
-    f.journal._save({"status":"pending","before":state(currency=None).__dict__,
-                     "operation_id":"old","budget":{"source":"user_budget","spent_draws":0}})
-    original=f.journal.path.read_bytes()
-    with pytest.raises(RuntimeError,match="上次"):f.run()
-    assert (770,525) not in clicks and f.journal.path.read_bytes()==original
 
 
 def test_user_budget_tail_and_exact_next_box_without_observed_currency(tmp_path):
@@ -1494,7 +1299,7 @@ def test_initial_balance_recognizer_exception_is_not_hidden(exception):
 
 
 @pytest.mark.parametrize("stopped", (False,True))
-def test_real_input_failed_receipt_keeps_budget_pending_and_sends_no_result_work(tmp_path,monkeypatch,stopped):
+def test_real_input_failed_receipt_keeps_budget_unspent_and_sends_no_result_work(tmp_path,monkeypatch,stopped):
     ui,current,clicks=production_budget_ui()
     original=ui.click
     context=ui.context
@@ -1513,7 +1318,7 @@ def test_real_input_failed_receipt_keeps_budget_pending_and_sends_no_result_work
     with pytest.raises(ExchangeStopped if stopped else RuntimeError):f.run()
     assert clicks.count((770,525))==1 and (1068,648) not in clicks
     assert f.budget.spent_draws==0 and ui.operation["phase"]=="submitted"
-    assert json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))["status"]=="pending"
+    assert not (tmp_path/"ledger.json").exists()
 
 
 def test_animation_can_ignore_old_short_submit_but_one_guarded_hold_completes(tmp_path):
@@ -1523,7 +1328,7 @@ def test_animation_can_ignore_old_short_submit_but_one_guarded_hold_completes(tm
     assert f.run() and f.draws==10
     assert current["gestures"]==[(770,525,770,525,150)]
     assert clicks.count((770,525))==1
-    data=json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))
+    data={"receipt":ui.operation, "budget":f.budget.snapshot(), "status":"confirmed" if ui.operation["phase"]=="completed" else "pending"}
     assert data["receipt"]["submit_stability"]["elapsed_seconds"]>=.8
     assert data["receipt"]["submit_gesture"]["succeeded"] is True
 
@@ -1559,7 +1364,7 @@ def test_submit_gate_rejects_new_page_stop_changed_fields_or_stale_frames(tmp_pa
     with pytest.raises((RuntimeError,ExchangeStopped)):f.run()
     assert current["gestures"]==[] and (770,525) not in clicks
     assert f.budget.spent_draws==0
-    assert json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))["status"]=="pending"
+    assert not (tmp_path/"ledger.json").exists()
 
 
 def test_successful_gesture_receipt_with_original_confirmation_still_visible_is_never_retried(tmp_path):
@@ -1575,6 +1380,90 @@ def test_successful_gesture_receipt_with_original_confirmation_still_visible_is_
     with pytest.raises(RuntimeError,match="禁止重复确认"):ui.draw_once(10)
     assert len(current["gestures"])==1
     assert ui.operation["submit_gesture"]["succeeded"] is True
+
+
+def test_locked_contents_skip_really_avoids_navigation_then_reads_budget_tail():
+    ui,current,clicks=production_budget_ui()
+    receipts=[]
+    complete=ui.complete_operation
+    def completed(after):
+        receipts.append(after)
+        return complete(after)
+    ui.complete_operation=completed
+    f=flow(ui,None,max_draws=40)
+    assert f.run() and f.draws==40
+    assert [receipt.cans for receipt in receipts]==[None,None,7,6]
+    assert clicks.count((1029,465))==3
+    assert current["remaining"]==140 and ui.operation["phase"]=="completed"
+
+
+def test_locked_contents_unlock_restores_full_read():
+    ui,current,clicks=production_budget_ui()
+    ui.initialize_budget(False)
+    before=ui.read_state()
+    current.update(remaining=170,cans=9,special=0)
+    ui._stable_main=None
+    ui.operation={"phase":"result_closed","action":"draw","before":before.__dict__,"amount":10}
+    after=ui.read_after_draw(before,10,100)
+    assert after.cans==9 and after.special==0
+    assert clicks.count((1029,465))==2
+    assert ui.operation["contents_read"]=={"skipped":False}
+
+
+def test_locked_contents_recovery_rejects_increased_known_cans():
+    ui,current,_=production_budget_ui()
+    ui.initialize_budget(False)
+    current["cans"]=5
+    before=ui.read_state()
+    current.update(remaining=170,cans=5)
+    ui._stable_main=None
+    ui.operation={"phase":"result_closed","action":"draw","before":before.__dict__,"amount":10}
+    unknown=ui.read_after_draw(before,10,100)
+    assert unknown.cans is None
+    current.update(remaining=160,cans=6,special=0)
+    ui._stable_main=None
+    ui.operation={"phase":"result_closed","action":"draw","before":unknown.__dict__,"amount":10}
+    with pytest.raises(RuntimeError,match="上次实读奖池冲突"):
+        ui.read_after_draw(unknown,10,90)
+
+
+@pytest.mark.parametrize("change", ({"box":20},{"remaining":169},{"total":230},{"currency":101}))
+def test_locked_contents_skip_still_rejects_wrong_main_or_currency(change):
+    ui,_,clicks=production_budget_ui()
+    before=state(currency=200)
+    ui._last_full_pool=before
+    after=replace(before,**({"remaining":170,"cans":None,"currency":100}|change))
+    ui.main_ready=lambda:(after.box,after.remaining,after.total,after.special,after.currency)
+    ui.operation={"phase":"result_closed","action":"draw","before":before.__dict__,"amount":10}
+    with pytest.raises((ValueError,RuntimeError)):
+        ui.read_after_draw(before,10,100)
+    assert clicks==[]
+
+
+@pytest.mark.parametrize("failure", (None,"box","balance","confirmation_delta","increased_cans"))
+def test_locked_unknown_cans_retry_rechecks_shared_evidence_without_rewriting_before(monkeypatch,failure):
+    from agent.realtime.exchange_shop_policy import Decision
+    ui,current,clicks=retry_confirmation_ui(monkeypatch,failure=failure)
+    ui.initialize_budget(False)
+    current.update(remaining=170,cans=9)
+    before=state(box=current["box"],remaining=170,cans=None,currency=None)
+    ui.current_state=before
+    ui._last_full_pool=state(box=current["box"],cans=10,currency=None)
+    if failure=="increased_cans":
+        ui._last_full_pool=replace(ui._last_full_pool,cans=8)
+    ui.begin_operation("unknown-cans-retry",before,Decision("draw",10),{"remaining_draws":30})
+    if failure:
+        with pytest.raises((ValueError,RuntimeError)):
+            ui.draw_once(10)
+        assert len(current["gestures"])==1
+    else:
+        ui.draw_once(10)
+        assert len(current["gestures"])==2 and clicks.count((510,525))==1
+        assert ui.current_state==before and ui.operation["before"]==before.__dict__
+        assert ui.operation["retry"]["pool"]["cans"]==9
+        after=ui.read_after_draw(before,10,20)
+        validate_draw(before,after,10)
+        assert ui.complete_operation(after)["phase"]=="pool_verified"
 
 
 def test_gate_stays_bounded_even_when_injected_clock_does_not_advance(tmp_path):
@@ -1628,6 +1517,7 @@ def retry_confirmation_ui(monkeypatch, *, failure=None):
                 if failure=="result":current["page"]="draw_result"
             elif failure in ("page","result") and current["result_wait_frames"]==3:
                 current["page"]="draw_confirm"
+        paint_main_digits(result,current)
         return result
     ui.capture=capture
     def confirmation_balance(image,key,roi):
@@ -1661,12 +1551,12 @@ def test_original_confirmation_retry_rechecks_pool_balance_and_only_spends_once(
     ui,current,clicks=retry_confirmation_ui(monkeypatch)
     f=flow(ui,tmp_path,max_draws=10)
     assert f.run() and f.draws==10 and f.budget.spent_draws==10
-    assert current["result_wait_frames"]>=200
+    assert 20<=current["result_wait_frames"]<40
     assert clicks.count((510,525))==1 and current["opens"]==2
     assert current["initial_checks"]==["main","main"]
     assert current["remaining"]==170 and current["cans"]==9
     assert current["gestures"]==[(770,525,770,525,150)]*2
-    data=json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))
+    data={"receipt":ui.operation, "budget":f.budget.snapshot(), "status":"confirmed" if ui.operation["phase"]=="completed" else "pending"}
     assert data["status"]=="confirmed" and data["budget"]["estimated_spent_currency"]==100
 
 
@@ -1680,7 +1570,7 @@ def test_original_confirmation_retry_requires_complete_unchanged_evidence(tmp_pa
     assert clicks.count((510,525))<=1 and clicks.count((1068,648))==0
     if failure in ("page","changed_pixels","result","unreadable","guard_page"):
         assert (510,525) not in clicks
-    assert json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))["status"]=="pending"
+    assert not (tmp_path/"ledger.json").exists()
 
 
 @pytest.mark.parametrize("failure", ("guard_stop","cancel_stop"))
@@ -1736,6 +1626,7 @@ def result_close_ui(monkeypatch, *, missed=1, failure=None, emptied=False):
         if failure=="balance" and n==2:result[543:555,1050:1060]=0
         if failure=="animation":result[220:300,300:400]=n%255
         if failure=="capture_stop" and n==5:context.tasker.stopping=True
+        paint_main_digits(result,current)
         return result
     ui.capture=capture
     def guard(controller):
@@ -1755,27 +1646,27 @@ def test_result_close_retries_only_close_and_confirms_one_draw(tmp_path,monkeypa
     assert current["close_attempts"]==missed+1
     assert current["gestures"]==[(770,525,770,525,150)]
     assert clicks.count((1025,618))==1
-    assert json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))["status"]=="confirmed"
+    assert ui.operation["phase"]=="completed"
 
 
 @pytest.mark.parametrize("failure", ("page","award","balance","guard_page",None))
 @pytest.mark.parametrize("emptied", (False,True))
-def test_result_close_exhaustion_or_changed_evidence_keeps_pending(tmp_path,monkeypatch,failure,emptied):
+def test_result_close_exhaustion_or_changed_evidence_stops_current_round(tmp_path,monkeypatch,failure,emptied):
     ui,current,clicks=result_close_ui(monkeypatch,missed=9,failure=failure,emptied=emptied)
     f=flow(ui,tmp_path,max_draws=10)
     with pytest.raises(RuntimeError):f.run()
     assert current["close_attempts"]==(4 if failure is None else 1)
     assert len(current["gestures"])==1 and f.draws==0 and f.budget.spent_draws==0
     assert ui.operation["phase"]=="result_verified"
-    assert json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))["status"]=="pending"
+    assert not (tmp_path/"ledger.json").exists()
 
 
 @pytest.mark.parametrize("failure", ("click_stop","capture_stop","guard_stop"))
-def test_result_close_stop_prevents_retry_and_preserves_pending(tmp_path,monkeypatch,failure):
+def test_result_close_stop_prevents_retry(tmp_path,monkeypatch,failure):
     ui,current,clicks=result_close_ui(monkeypatch,missed=9,failure=failure)
     with pytest.raises(ExchangeStopped):flow(ui,tmp_path,max_draws=10).run()
     assert current["close_attempts"]==1 and len(current["gestures"])==1
-    assert json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))["status"]=="pending"
+    assert not (tmp_path/"ledger.json").exists()
 
 
 @pytest.mark.parametrize("failure,expected_clicks", (("delayed",1),("animation",2)))
@@ -1877,7 +1768,7 @@ def test_nonfull_box_six_draws_then_reset_then_three_draws_keep_transaction_iden
     assert current["box"]==38 and current["remaining"]==150 and current["cans"]==7
     assert clicks.count((769,526))==1
     assert len(current["gestures"])==(10 if ignore_tenth else 9)
-    data=json.loads((tmp_path/"ledger.json").read_text(encoding="utf-8"))
+    data={"receipt":ui.operation, "budget":f.budget.snapshot(), "status":"confirmed" if ui.operation["phase"]=="completed" else "pending"}
     assert data["status"]==("pending" if ignore_tenth else "confirmed")
     assert data["budget"]["estimated_spent_currency"]==900
 
@@ -1922,3 +1813,207 @@ print('same-point-150ms-job-contract')
                           capture_output=True,text=True,timeout=20)
     assert result.returncode==0,result.stdout+result.stderr
     assert "same-point-150ms-job-contract" in result.stdout
+
+
+@pytest.mark.parametrize("maximum", (10001,999999))
+def test_large_user_budget_is_accepted_without_cross_task_limit(maximum):
+    budget=ExchangeBudget.from_options(validate_options({"max_draws":maximum}),None)
+    assert budget.remaining==maximum
+
+
+def test_preview_does_not_open_or_correct_settings(tmp_path):
+    ui=UI([state()])
+    ui.check_settings=lambda:pytest.fail("预览不应打开设置")
+    assert flow(ui,tmp_path,execute=False).run()
+    assert ui.actions==["read"]
+
+
+def test_selected_mode_uses_actual_box_instead_of_blocking(tmp_path):
+    ui=UI([state(),state(remaining=170,cans=9,currency=30722)])
+    f=flow(ui,tmp_path,max_draws=10,mode="five230")
+    assert f.run() and f.draws==10
+
+
+def test_historical_lock_and_pending_are_never_accessed_or_modified(tmp_path,monkeypatch):
+    old=tmp_path/"consumption.json"
+    lock=tmp_path/"consumption.lock"
+    old.write_bytes(b'{"status":"pending"}')
+    lock.write_bytes(b'old-lock')
+    before=(old.read_bytes(),lock.read_bytes())
+    ui,current,clicks=production_budget_ui()
+    def no_read(*args,**kwargs):pytest.fail("正式抽箱不能访问历史账本")
+    with monkeypatch.context() as patch:
+        patch.setattr(Path,"read_text",no_read)
+        patch.setattr(Path,"open",no_read)
+        assert flow(ui,tmp_path,max_draws=10).run()
+    assert (old.read_bytes(),lock.read_bytes())==before
+    assert len(current["gestures"])==1
+
+
+def test_precommit_failure_does_not_block_next_fresh_task(tmp_path):
+    first,current,_=production_budget_ui(failure="insufficient")
+    with pytest.raises(RuntimeError,match="未提交"):flow(first,tmp_path,max_draws=10).run()
+    assert current["gestures"]==[]
+    fresh,current,_=production_budget_ui()
+    assert flow(fresh,tmp_path,max_draws=10).run()
+    assert len(current["gestures"])==1
+
+
+@pytest.mark.parametrize("changed", (None,"page","state","offer"))
+def test_draw_opener_retry_rechecks_main_and_fee(tmp_path,changed):
+    ui,current,clicks=production_budget_ui()
+    original_click=ui.click
+    misses=[0]
+    def click(x,y):
+        if (x,y)==(1025,618) and misses[0]==0:
+            misses[0]+=1
+            clicks.append((x,y))
+            if changed=="page":current["page"]="unknown"
+            if changed=="state":current["remaining"]-=1
+            if changed=="offer":ui.reader.draw_offer=lambda image:(9,90)
+            return
+        original_click(x,y)
+    ui.click=click
+    f=flow(ui,tmp_path,max_draws=10)
+    if changed is None:
+        assert f.run() and f.draws==10
+        assert clicks.count((1025,618))==2 and len(current["gestures"])==1
+    else:
+        with pytest.raises(RuntimeError):f.run()
+        assert clicks.count((1025,618))==1 and current["gestures"]==[]
+
+
+@pytest.mark.parametrize("amount", range(1,10))
+def test_actual_tail_offer_and_confirmation_support_every_remaining_amount(tmp_path,amount):
+    ui,current,clicks=production_budget_ui()
+    current.update(remaining=amount,cans=1,special=0)
+    original_ocr=ui.reader.ocr
+    def ocr(image,*,roi):
+        values={(989,599,128,31):f"{amount}个交换",(1030,635,94,31):f"{amount*10}枚",
+                (460,251,360,31):f"消费礼物币{amount*10}枚",(528,281,221,31):f"领取礼物{amount}个奖品。"}
+        return SimpleNamespace(text=values[roi],confidence=.999) if roi in values else original_ocr(image,roi=roi)
+    ui.reader.ocr=ocr
+    original_click=ui.click
+    def click(x,y):
+        if (x,y)==(1068,648):
+            clicks.append((x,y));current.update(page="main",box=20,remaining=180,cans=10,special=1)
+        else:original_click(x,y)
+    ui.click=click
+    def swipe(*params):
+        current["gestures"].append(params)
+        def wait():
+            clicks.append((770,525));current.update(page="draw_result",remaining=0,cans=0)
+        return SimpleNamespace(wait=wait,succeeded=True)
+    ui.context.tasker.controller.post_swipe=swipe
+    f=flow(ui,tmp_path,max_draws=amount)
+    assert f.run() and f.draws==amount and len(current["gestures"])==1
+
+
+def test_exact_pixel_ocr_cache_saves_calls_but_changes_and_failures_reread():
+    calls=[]
+    def ocr(image,*,roi):
+        calls.append(roi)
+        return SimpleNamespace(text="170/180",confidence=.999)
+    reader=ExchangeReader(ocr=ocr)
+    image=np.zeros((720,1280,3),np.uint8)
+    for _ in range(8):assert reader.ratio(image,"remaining",(853,184,100,38),(180,))==(170,180)
+    assert len(calls)==1
+    image[190,860]=1
+    assert reader.ratio(image,"remaining",(853,184,100,38),(180,))==(170,180)
+    assert len(calls)==2
+    reader.ocr=lambda *a,**k:SimpleNamespace(text="170/180",confidence=.89)
+    with pytest.raises(ValueError):reader.ratio(image,"remaining",(853,184,100,38),(180,))
+
+
+@pytest.mark.parametrize("field,roi,valid", (("box",(666,184,103,39),"第19箱"),
+    ("remaining",(853,184,100,38),"17/180")))
+def test_full_field_low_confidence_fallback_does_not_change_threshold(field,roi,valid):
+    calls=[]
+    def ocr(image,*,roi):
+        calls.append(roi)
+        return SimpleNamespace(text=valid,confidence=.89 if len(calls)==1 else .999)
+    reader=ExchangeReader(ocr=ocr)
+    assert reader.field_text(np.zeros((720,1280,3),np.uint8),field,roi)==valid
+    assert len(calls)==2
+    x,y,w,h=roi
+    assert calls[1]==(x-2,y-2,w+4,h+4)
+
+
+def test_normal_transaction_reduces_ocr_and_polling_without_shortening_confirmation(tmp_path):
+    ui,current,_=production_budget_ui()
+    calls=[];original=ui.reader.ocr
+    def ocr(*args,**kwargs):
+        calls.append(kwargs["roi"])
+        return original(*args,**kwargs)
+    ui.reader.ocr=ocr
+    f=flow(ui,tmp_path,max_draws=10)
+    assert f.run()
+    assert current["clock"][0]<1.7
+    assert len(calls)<=12
+    assert ui.operation["submit_stability"]["elapsed_seconds"]>=.8
+
+
+
+def test_original_confirmation_fast_retry_keeps_slow_transition_timeout(tmp_path,monkeypatch):
+    ui,current,_=retry_confirmation_ui(monkeypatch)
+    assert flow(ui,tmp_path,max_draws=10).run()
+    assert 20<=current["result_wait_frames"]<40
+    assert current["clock"][0]<8
+    slow,current,_=retry_confirmation_ui(monkeypatch,failure="page")
+    with pytest.raises(RuntimeError):flow(slow,tmp_path,max_draws=10).run()
+    assert current["result_wait_frames"]>=200
+    assert len(current["gestures"])==1
+
+
+def pressed_draw_entry_ui(monkeypatch, *, target_after=3, conflict=False):
+    ui,current,clicks=production_budget_ui()
+    current.update(entry_waiting=False,entry_frames=0,pressed_offer_reads=0)
+    original_click=ui.click
+    def click(x,y):
+        original_click(x,y)
+        if (x,y)==(1025,618):
+            current.update(page="main",entry_waiting=True)
+    ui.click=click
+    original_capture=ui.capture
+    def capture(context):
+        if current["entry_waiting"]:
+            current["entry_frames"]+=1
+            if target_after is not None and current["entry_frames"]>=target_after:
+                current.update(page="draw_confirm",entry_waiting=False)
+        return original_capture(context)
+    ui.capture=capture
+    original_offer=ui.reader.draw_offer
+    def offer(image):
+        if current["entry_waiting"]:
+            current["pressed_offer_reads"]+=1
+            return (10,0)
+        return original_offer(image)
+    ui.reader.draw_offer=offer
+    if conflict:
+        ui.reader.draw_confirmation=lambda image:(9,90,None,None)
+    monkeypatch.setattr("agent.realtime.exchange_shop.require_game_foreground",lambda controller:None)
+    return ui,current,clicks
+
+
+def test_pressed_offer_distortion_waits_for_correct_confirmation_and_submits_once(monkeypatch):
+    ui,current,clicks=pressed_draw_entry_ui(monkeypatch)
+    f=flow(ui,None,max_draws=10)
+    assert f.run() and f.draws==10
+    assert current["pressed_offer_reads"]==0
+    assert clicks.count((1025,618))==1 and len(current["gestures"])==1
+
+
+def test_pressed_offer_persistent_conflict_never_authorizes_entry_retry(monkeypatch):
+    ui,current,clicks=pressed_draw_entry_ui(monkeypatch,target_after=None)
+    with pytest.raises(RuntimeError,match="费用已变化"):
+        flow(ui,None,max_draws=10).run()
+    assert current["entry_frames"]==11 and current["pressed_offer_reads"]==1
+    assert clicks.count((1025,618))==1 and current["gestures"]==[]
+
+
+def test_pressed_offer_distortion_does_not_allow_conflicting_confirmation(monkeypatch):
+    ui,current,clicks=pressed_draw_entry_ui(monkeypatch,conflict=True)
+    with pytest.raises(RuntimeError,match="交换确认与本次预算或余额冲突"):
+        flow(ui,None,max_draws=10).run()
+    assert current["pressed_offer_reads"]==0
+    assert clicks.count((1025,618))==1 and current["gestures"]==[]
