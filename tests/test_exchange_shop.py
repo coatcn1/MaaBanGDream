@@ -210,7 +210,7 @@ def test_config_is_current_task_only_and_run_cleans_it(monkeypatch):
     assert ExchangeShopConfigure().run(context,argv)
     argv.custom_action_param='{"max_draws":30}'
     assert ExchangeShopConfigure().run(context,argv)
-    assert _OPTIONS[1701]=={"mode":"auto","execute":False,"max_draws":30,"currency_budget":0}
+    assert _OPTIONS[1701]=={"mode":"auto","execute":False,"continue_result":False,"max_draws":30,"currency_budget":0}
     def stop_ui(context):raise ExchangeStopped()
     monkeypatch.setattr("agent.realtime.exchange_shop.ExchangeUI",stop_ui)
     assert ExchangeShopRun().run(context,argv)
@@ -669,6 +669,10 @@ def navigation_ui(frames):
         return value
     ui=ExchangeUI(context,reader=reader,capture=capture,sleep=lambda seconds:None)
     ui.click=lambda *point:clicks.append(point)
+    shell_job=SimpleNamespace(get=lambda:"mCurrentFocus=Window com.bilibili.star.bili/Main")
+    shell_job.wait=lambda:shell_job
+    context.tasker.controller=SimpleNamespace(post_shell=lambda *args:shell_job,
+        post_click=lambda *point:SimpleNamespace(wait=lambda:ui.click(*point),succeeded=True))
     return ui,clicks,captures
 
 
@@ -703,9 +707,9 @@ def test_unknown_opening_animation_can_only_wait_for_target_not_retry_entry():
     ui,clicks,_=navigation_ui([main]*2+["unknown"]+["contents"]*2+[main]*2)
     assert ui.read_state() == state(box=29,currency=19522)
     assert clicks == [(1029,465),(640,642)]
-    ui,clicks,_=navigation_ui([main]*2+["unknown"]+[main]*9)
-    with pytest.raises(RuntimeError,match="入口未稳定"):ui.read_state()
-    assert clicks == [(1029,465)]
+    ui,clicks,_=navigation_ui([main]*2+["unknown"]+[main]*11+["contents"]*2+[main]*2)
+    assert ui.read_state() == state(box=29,currency=19522)
+    assert clicks == [(1029,465)]*2+[(640,642)]
 
 
 @pytest.mark.parametrize("guard", ("unknown",(29,180,180,1,19422)))
@@ -1167,7 +1171,8 @@ def production_budget_ui(*, initial_currency=200, failure=None):
         return SimpleNamespace(wait=lambda:click(x1,y1),succeeded=True)
     shell_job=SimpleNamespace(get=lambda:"mCurrentFocus=Window com.bilibili.star.bili/Main")
     shell_job.wait=lambda:shell_job
-    context.tasker.controller=SimpleNamespace(post_swipe=swipe,post_shell=lambda *args:shell_job)
+    context.tasker.controller=SimpleNamespace(post_swipe=swipe,post_shell=lambda *args:shell_job,
+        post_click=lambda *point:SimpleNamespace(wait=lambda:ui.click(*point),succeeded=True))
     ui.click=click
     return ui,current,clicks
 
@@ -1560,7 +1565,7 @@ def test_original_confirmation_retry_rechecks_pool_balance_and_only_spends_once(
     assert data["status"]=="confirmed" and data["budget"]["estimated_spent_currency"]==100
 
 
-@pytest.mark.parametrize("failure", ("page","changed_pixels","result","unreadable",
+@pytest.mark.parametrize("failure", ("changed_pixels","result","unreadable",
     "pool","box","balance","confirmation_delta","amount","fee","guard_page"))
 def test_original_confirmation_retry_requires_complete_unchanged_evidence(tmp_path,monkeypatch,failure):
     ui,current,clicks=retry_confirmation_ui(monkeypatch,failure=failure)
@@ -1959,10 +1964,77 @@ def test_original_confirmation_fast_retry_keeps_slow_transition_timeout(tmp_path
     assert flow(ui,tmp_path,max_draws=10).run()
     assert 20<=current["result_wait_frames"]<40
     assert current["clock"][0]<8
-    slow,current,_=retry_confirmation_ui(monkeypatch,failure="page")
+    slow,current,_=retry_confirmation_ui(monkeypatch,failure="unreadable")
     with pytest.raises(RuntimeError):flow(slow,tmp_path,max_draws=10).run()
     assert current["result_wait_frames"]>=200
     assert len(current["gestures"])==1
+
+
+@pytest.mark.parametrize("disturbance", ("page", "small_pixels", "ocr"))
+def test_original_confirmation_rebuilds_full_stability_after_transient_failure(tmp_path,monkeypatch,disturbance):
+    ui,current,clicks=retry_confirmation_ui(monkeypatch,failure="page" if disturbance=="page" else None)
+    original_capture=ui.capture
+    def capture(context):
+        frame=original_capture(context)
+        if current["ignored"] and not current["cancelled"] and current["result_wait_frames"]==2:
+            frame[300,500]=0
+        return frame
+    ui.capture=capture
+    original_balance=ui.reader.confirmation_balance
+    def balance(image,key,roi):
+        if disturbance=="ocr" and image[300,500,0]==0:
+            raise ValueError("短暂遮挡")
+        return original_balance(image,key,roi)
+    ui.reader.confirmation_balance=balance
+    assert flow(ui,tmp_path,max_draws=10).run()
+    assert len(current["gestures"])==2 and clicks.count((510,525))==1
+    assert current["result_wait_frames"]>=23
+
+
+@pytest.mark.parametrize("conflict", ("balance", "amount", "other_page", "animation", "unknown", "continued"))
+def test_original_confirmation_conflict_or_missing_identity_never_resubmits(tmp_path,monkeypatch,conflict):
+    ui,current,clicks=retry_confirmation_ui(monkeypatch)
+    original_capture=ui.capture
+    def capture(context):
+        frame=original_capture(context)
+        if current["ignored"] and not current["cancelled"]:
+            n=current["result_wait_frames"]
+            if n==2:
+                frame[300,500]=0
+                if conflict=="other_page":current["page"]="settings"
+            if n==3 and conflict=="other_page":current["page"]="draw_confirm"
+            if conflict=="unknown":current["page"]="unknown"
+        return frame
+    ui.capture=capture
+    original_balance=ui.reader.confirmation_balance
+    ui.reader.confirmation_balance=lambda image,key,roi: (
+        "199" if "before" in key else "99") if conflict=="balance" and image[300,500,0]==0 else original_balance(image,key,roi)
+    original_confirmation=ui.reader.draw_confirmation
+    ui.reader.draw_confirmation=lambda image: (9,90,None,None) if conflict=="amount" and image[300,500,0]==0 else original_confirmation(image)
+    if conflict=="animation":
+        monkeypatch.setattr("agent.realtime.exchange_shop_navigation._animation_frame",
+                            lambda ui:current["ignored"] and current["result_wait_frames"]==2)
+    if conflict=="continued":
+        begin=ui.begin_operation
+        def begin_continued(*args):
+            begin(*args)
+            ui.operation["continuation_from"]={"operation_id":"previous"}
+        ui.begin_operation=begin_continued
+    with pytest.raises(RuntimeError):flow(ui,tmp_path,max_draws=10).run()
+    assert len(current["gestures"])==1 and (510,525) not in clicks
+    assert ui.operation["phase"]=="submitted"
+
+
+def test_nonconsuming_entry_recovers_transient_main_ocr_failure():
+    main=(29,180,180,1,19522)
+    ui,clicks,captures=navigation_ui([main]*14+["contents"]*2+[main]*2)
+    original=ui.reader.main
+    def read(image):
+        if len(captures)==3:raise ValueError("数字短暂遮挡")
+        return original(image)
+    ui.reader.main=read
+    assert ui.read_state()==state(box=29,currency=19522)
+    assert clicks==[(1029,465)]*2+[(640,642)]
 
 
 def pressed_draw_entry_ui(monkeypatch, *, target_after=3, conflict=False):

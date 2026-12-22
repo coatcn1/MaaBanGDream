@@ -115,7 +115,7 @@ def test_exchange_shop_is_independent_and_defaults_to_preview():
     assert not any("Live" in target or "Home" in target or "Recover" in target
                    for node in nodes.values() for target in node.get("next", []))
     assert nodes["ExchangeShopModeConfigure"]["custom_action_param"] == {"reset": True, "mode": "auto"}
-    assert nodes["ExchangeShopExecutionConfigure"]["custom_action_param"] == {"execute": False}
+    assert nodes["ExchangeShopExecutionConfigure"]["custom_action_param"] == {"execute": False, "continue_result": False}
     assert nodes["ExchangeShopBudgetConfigure"]["custom_action_param"] == {"max_draws": 0, "currency_budget": 0}
     assert interface["option"]["ExchangeShopExecution"]["default_case"] == "Preview"
     assert nodes["ExchangeShopRun"]["next"] == ["ExchangeShopComplete"]
