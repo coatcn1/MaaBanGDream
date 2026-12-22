@@ -210,7 +210,7 @@ def test_config_is_current_task_only_and_run_cleans_it(monkeypatch):
     assert ExchangeShopConfigure().run(context,argv)
     argv.custom_action_param='{"max_draws":30}'
     assert ExchangeShopConfigure().run(context,argv)
-    assert _OPTIONS[1701]=={"mode":"auto","execute":False,"max_draws":30,"currency_budget":0}
+    assert _OPTIONS[1701]=={"mode":"auto","execute":False,"continue_result":False,"max_draws":30,"currency_budget":0}
     def stop_ui(context):raise ExchangeStopped()
     monkeypatch.setattr("agent.realtime.exchange_shop.ExchangeUI",stop_ui)
     assert ExchangeShopRun().run(context,argv)
@@ -669,6 +669,10 @@ def navigation_ui(frames):
         return value
     ui=ExchangeUI(context,reader=reader,capture=capture,sleep=lambda seconds:None)
     ui.click=lambda *point:clicks.append(point)
+    shell_job=SimpleNamespace(get=lambda:"mCurrentFocus=Window com.bilibili.star.bili/Main")
+    shell_job.wait=lambda:shell_job
+    context.tasker.controller=SimpleNamespace(post_shell=lambda *args:shell_job,
+        post_click=lambda *point:SimpleNamespace(wait=lambda:ui.click(*point),succeeded=True))
     return ui,clicks,captures
 
 
@@ -703,9 +707,9 @@ def test_unknown_opening_animation_can_only_wait_for_target_not_retry_entry():
     ui,clicks,_=navigation_ui([main]*2+["unknown"]+["contents"]*2+[main]*2)
     assert ui.read_state() == state(box=29,currency=19522)
     assert clicks == [(1029,465),(640,642)]
-    ui,clicks,_=navigation_ui([main]*2+["unknown"]+[main]*9)
-    with pytest.raises(RuntimeError,match="入口未稳定"):ui.read_state()
-    assert clicks == [(1029,465)]
+    ui,clicks,_=navigation_ui([main]*2+["unknown"]+[main]*11+["contents"]*2+[main]*2)
+    assert ui.read_state() == state(box=29,currency=19522)
+    assert clicks == [(1029,465)]*2+[(640,642)]
 
 
 @pytest.mark.parametrize("guard", ("unknown",(29,180,180,1,19422)))
@@ -1167,7 +1171,8 @@ def production_budget_ui(*, initial_currency=200, failure=None):
         return SimpleNamespace(wait=lambda:click(x1,y1),succeeded=True)
     shell_job=SimpleNamespace(get=lambda:"mCurrentFocus=Window com.bilibili.star.bili/Main")
     shell_job.wait=lambda:shell_job
-    context.tasker.controller=SimpleNamespace(post_swipe=swipe,post_shell=lambda *args:shell_job)
+    context.tasker.controller=SimpleNamespace(post_swipe=swipe,post_shell=lambda *args:shell_job,
+        post_click=lambda *point:SimpleNamespace(wait=lambda:ui.click(*point),succeeded=True))
     ui.click=click
     return ui,current,clicks
 
@@ -1560,7 +1565,7 @@ def test_original_confirmation_retry_rechecks_pool_balance_and_only_spends_once(
     assert data["status"]=="confirmed" and data["budget"]["estimated_spent_currency"]==100
 
 
-@pytest.mark.parametrize("failure", ("page","changed_pixels","result","unreadable",
+@pytest.mark.parametrize("failure", ("changed_pixels","result","unreadable",
     "pool","box","balance","confirmation_delta","amount","fee","guard_page"))
 def test_original_confirmation_retry_requires_complete_unchanged_evidence(tmp_path,monkeypatch,failure):
     ui,current,clicks=retry_confirmation_ui(monkeypatch,failure=failure)
@@ -1959,10 +1964,77 @@ def test_original_confirmation_fast_retry_keeps_slow_transition_timeout(tmp_path
     assert flow(ui,tmp_path,max_draws=10).run()
     assert 20<=current["result_wait_frames"]<40
     assert current["clock"][0]<8
-    slow,current,_=retry_confirmation_ui(monkeypatch,failure="page")
+    slow,current,_=retry_confirmation_ui(monkeypatch,failure="unreadable")
     with pytest.raises(RuntimeError):flow(slow,tmp_path,max_draws=10).run()
     assert current["result_wait_frames"]>=200
     assert len(current["gestures"])==1
+
+
+@pytest.mark.parametrize("disturbance", ("page", "small_pixels", "ocr"))
+def test_original_confirmation_rebuilds_full_stability_after_transient_failure(tmp_path,monkeypatch,disturbance):
+    ui,current,clicks=retry_confirmation_ui(monkeypatch,failure="page" if disturbance=="page" else None)
+    original_capture=ui.capture
+    def capture(context):
+        frame=original_capture(context)
+        if current["ignored"] and not current["cancelled"] and current["result_wait_frames"]==2:
+            frame[300,500]=0
+        return frame
+    ui.capture=capture
+    original_balance=ui.reader.confirmation_balance
+    def balance(image,key,roi):
+        if disturbance=="ocr" and image[300,500,0]==0:
+            raise ValueError("短暂遮挡")
+        return original_balance(image,key,roi)
+    ui.reader.confirmation_balance=balance
+    assert flow(ui,tmp_path,max_draws=10).run()
+    assert len(current["gestures"])==2 and clicks.count((510,525))==1
+    assert current["result_wait_frames"]>=23
+
+
+@pytest.mark.parametrize("conflict", ("balance", "amount", "other_page", "animation", "unknown", "continued"))
+def test_original_confirmation_conflict_or_missing_identity_never_resubmits(tmp_path,monkeypatch,conflict):
+    ui,current,clicks=retry_confirmation_ui(monkeypatch)
+    original_capture=ui.capture
+    def capture(context):
+        frame=original_capture(context)
+        if current["ignored"] and not current["cancelled"]:
+            n=current["result_wait_frames"]
+            if n==2:
+                frame[300,500]=0
+                if conflict=="other_page":current["page"]="settings"
+            if n==3 and conflict=="other_page":current["page"]="draw_confirm"
+            if conflict=="unknown":current["page"]="unknown"
+        return frame
+    ui.capture=capture
+    original_balance=ui.reader.confirmation_balance
+    ui.reader.confirmation_balance=lambda image,key,roi: (
+        "199" if "before" in key else "99") if conflict=="balance" and image[300,500,0]==0 else original_balance(image,key,roi)
+    original_confirmation=ui.reader.draw_confirmation
+    ui.reader.draw_confirmation=lambda image: (9,90,None,None) if conflict=="amount" and image[300,500,0]==0 else original_confirmation(image)
+    if conflict=="animation":
+        monkeypatch.setattr("agent.realtime.exchange_shop_navigation._animation_frame",
+                            lambda ui:current["ignored"] and current["result_wait_frames"]==2)
+    if conflict=="continued":
+        begin=ui.begin_operation
+        def begin_continued(*args):
+            begin(*args)
+            ui.operation["continuation_from"]={"operation_id":"previous"}
+        ui.begin_operation=begin_continued
+    with pytest.raises(RuntimeError):flow(ui,tmp_path,max_draws=10).run()
+    assert len(current["gestures"])==1 and (510,525) not in clicks
+    assert ui.operation["phase"]=="submitted"
+
+
+def test_nonconsuming_entry_recovers_transient_main_ocr_failure():
+    main=(29,180,180,1,19522)
+    ui,clicks,captures=navigation_ui([main]*14+["contents"]*2+[main]*2)
+    original=ui.reader.main
+    def read(image):
+        if len(captures)==3:raise ValueError("数字短暂遮挡")
+        return original(image)
+    ui.reader.main=read
+    assert ui.read_state()==state(box=29,currency=19522)
+    assert clicks==[(1029,465)]*2+[(640,642)]
 
 
 def pressed_draw_entry_ui(monkeypatch, *, target_after=3, conflict=False):
@@ -2017,3 +2089,86 @@ def test_pressed_offer_distortion_does_not_allow_conflicting_confirmation(monkey
         flow(ui,None,max_draws=10).run()
     assert current["pressed_offer_reads"]==0
     assert clicks.count((1025,618))==1 and current["gestures"]==[]
+
+
+def balance_limited_ui(*, balance=70, offer=(7,70)):
+    ui,current,clicks=production_budget_ui()
+    current.update(actual_balance=balance,actual_balance_reads=0)
+    ui.reader.draw_offer=lambda image:offer
+    def initial_balance(image):
+        current["actual_balance_reads"]+=1
+        return current["actual_balance"]
+    ui.reader.initial_balance=initial_balance
+    return ui,current,clicks
+
+
+@pytest.mark.parametrize("balance,offer", ((70,(7,70)),(79,(7,70)),(0,(0,0)),(9,(0,0))))
+def test_smaller_explicit_offer_and_three_actual_balances_end_without_consumption(tmp_path,balance,offer):
+    ui,current,clicks=balance_limited_ui(balance=balance,offer=offer)
+    reports=[]
+    f=ExchangeFlow(ui,{"execute":True,"max_draws":600},report=reports.append)
+    assert f.run() and f.draws==0 and f.budget.spent_draws==0
+    assert current["actual_balance_reads"]==3
+    assert current["gestures"]==[] and (1025,618) not in clicks
+    assert ui.operation["phase"]=="not_submitted"
+    assert ui.operation["unaffordable_offer"]["balance"]==balance
+    assert f"已抽0次，剩余{balance}币全部保留" in reports[-1]
+
+
+def test_actual_balance_stop_preserves_already_completed_draws_and_user_budget(tmp_path):
+    ui,current,clicks=balance_limited_ui(balance=170)
+    ui.reader.draw_offer=lambda image:(min(10,current["actual_balance"]//10),min(100,current["actual_balance"]//10*10))
+    original_swipe=ui.context.tasker.controller.post_swipe
+    def swipe(*args):
+        job=original_swipe(*args)
+        wait=job.wait
+        def complete():
+            wait()
+            current["actual_balance"]-=100
+        job.wait=complete
+        return job
+    ui.context.tasker.controller.post_swipe=swipe
+    reports=[]
+    f=ExchangeFlow(ui,{"execute":True,"max_draws":600},report=reports.append)
+    assert f.run() and f.draws==10 and f.budget.spent_draws==10 and f.budget.remaining==590
+    assert len(current["gestures"])==1 and clicks.count((1025,618))==1
+    assert current["actual_balance_reads"]==3 and ui.current_state.cans is None
+    assert "已抽10次，剩余70币全部保留" in reports[-1]
+
+
+@pytest.mark.parametrize("balance,offer", ((100,(7,70)),(60,(7,70)),(70,(7,60)),(70,(11,110)),(70,(7,100)),(70,(0,0))))
+def test_small_offer_conflicting_with_price_or_affordability_still_fails(tmp_path,balance,offer):
+    ui,current,clicks=balance_limited_ui(balance=balance,offer=offer)
+    with pytest.raises(RuntimeError):flow(ui,tmp_path,max_draws=20).run()
+    assert current["gestures"]==[] and (1025,618) not in clicks
+    assert ui.operation["phase"]=="prepared"
+
+
+@pytest.mark.parametrize("change", ("balance","offer","page","stop"))
+def test_actual_balance_stop_requires_stable_fresh_page_offer_and_balance(tmp_path,change):
+    ui,current,clicks=balance_limited_ui()
+    read_balance=ui.reader.initial_balance
+    def balance(image):
+        result=read_balance(image)
+        if current["actual_balance_reads"]==1:
+            if change=="balance":current["actual_balance"]=71
+            if change=="offer":ui.reader.draw_offer=lambda image:(6,60)
+            if change=="page":current["page"]="unknown"
+            if change=="stop":ui.context.tasker.stopping=True
+        return result
+    ui.reader.initial_balance=balance
+    f=flow(ui,tmp_path,max_draws=20)
+    with pytest.raises(ExchangeStopped if change=="stop" else (RuntimeError,ValueError)):f.run()
+    assert current["gestures"]==[] and (1025,618) not in clicks
+    assert f.draws==0 and f.budget.spent_draws==0
+
+
+@pytest.mark.parametrize("phase", ("retry_ready","submitted"))
+def test_small_offer_does_not_hide_retry_or_unresolved_consumption(phase):
+    ui,current,clicks=balance_limited_ui()
+    before=state(currency=None)
+    ui.current_state=before
+    ui.begin_operation("pending",before,SimpleNamespace(action="draw",amount=10),{"remaining_draws":20})
+    ui.operation["phase"]=phase
+    assert ui._unaffordable_offer(before,10,(7,70)) is None
+    assert current["actual_balance_reads"]==0 and clicks==[]

@@ -224,7 +224,8 @@
           "pipeline_override": {
             "ExchangeShopExecutionConfigure": {
               "custom_action_param": {
-                "execute": false
+                "execute": false,
+                "continue_result": false
               }
             }
           }
@@ -235,7 +236,20 @@
           "pipeline_override": {
             "ExchangeShopExecutionConfigure": {
               "custom_action_param": {
-                "execute": true
+                "execute": true,
+                "continue_result": false
+              }
+            }
+          }
+        },
+        {
+          "name": "ExecuteContinue",
+          "label": "执行（未获特别礼物时连续十连）",
+          "pipeline_override": {
+            "ExchangeShopExecutionConfigure": {
+              "custom_action_param": {
+                "execute": true,
+                "continue_result": true
               }
             }
           }

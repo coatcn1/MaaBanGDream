@@ -52,7 +52,8 @@
     "action": "Custom",
     "custom_action": "ExchangeShopConfigure",
     "custom_action_param": {
-      "execute": false
+      "execute": false,
+      "continue_result": false
     },
     "next": [
       "ExchangeShopRun"
