@@ -67,6 +67,14 @@ class _ContinueReplan(RuntimeError):
     """快捷入口复核失效，回主页面重新规划。"""
 
 
+class _BalanceExhausted(RuntimeError):
+    """入口尚未发送，多帧实读证明余额不足本笔完整交换。"""
+
+    def __init__(self, balance):
+        super().__init__(f"实际余额{balance}币不足本笔完整交换")
+        self.balance = balance
+
+
 class _DrawDialogUnchanged(RuntimeError):
     """原确认窗重新持续稳定，允许取消后核验未消费。"""
 
@@ -892,6 +900,9 @@ class ExchangeUI:
         if observed != current:
             raise RuntimeError("抽取前主页面已变化，拒绝消费")
         if offer != (amount, amount * 10):
+            balance = self._unaffordable_offer(before, amount, offer)
+            if balance is not None:
+                raise _BalanceExhausted(balance)
             raise RuntimeError("抽取按钮数量或费用与计划冲突")
         def checked_main(frame):
             observed = self.reader.main(frame)
@@ -904,6 +915,35 @@ class ExchangeUI:
         if confirmation != (amount, amount * 10, before.currency, expected_currency):
             raise RuntimeError("交换确认与本次预算或余额冲突，未发送确认")
         return confirmation
+
+    def _unaffordable_offer(self, before, amount, offer):
+        """小报价仅用于解释余额不足，不缩减本笔计划或授权额外消费。"""
+        operation = self.operation
+        if (operation is None or operation["phase"] != "prepared" or "retry" in operation
+                or operation.get("continuation_from") or operation["before"] != before.__dict__
+                or operation["amount"] != amount or operation["action"] != "draw"
+                or not isinstance(offer, tuple) or len(offer) != 2
+                or any(type(value) is not int for value in offer)
+                or not 0 <= offer[0] < amount or offer[1] != offer[0]*10):
+            return None
+        current = (before.box, before.remaining, before.total, before.special, before.currency)
+        balance = None
+        for _ in range(3):
+            frame = self.capture_new()
+            if self.reader.main(frame) != current or self.reader.draw_offer(frame) != offer:
+                raise RuntimeError("余额不足核验期间主页面或报价变化，禁止消费")
+            observed = self.reader.initial_balance(frame)
+            self.stopped()
+            if (type(observed) is not int or observed < 0 or observed >= amount*10
+                    or observed//10 != offer[0] or before.currency is not None and observed != before.currency
+                    or balance is not None and observed != balance):
+                raise RuntimeError("小报价与实际余额冲突，禁止消费")
+            balance = observed
+            self.sleep(.15)
+            self.stopped()
+        operation["unaffordable_offer"] = {"offer":offer, "balance":balance,
+                                            "verified_at":self.observation, "fresh_frames":3}
+        return balance
 
     def _read_draw_confirmation(self, frame):
         cacheable = self.operation and self.operation.get("continue_confirmation")
@@ -1171,6 +1211,15 @@ class ExchangeFlow:
                 self.ui.next_budget = self.budget.remaining-decision.amount
                 try:
                     self.ui.draw_once(decision.amount)
+                except _BalanceExhausted as exc:
+                    self.ui.stopped()
+                    operation = self.ui.operation
+                    if operation["phase"] != "prepared" or "submitted" in operation["observations"]:
+                        raise RuntimeError("余额不足结束缺少未提交凭据") from exc
+                    operation["phase"] = "not_submitted"
+                    operation["stop_reason"] = "insufficient_actual_balance"
+                    self.report(f"实际余额不足本笔完整交换，正常结束；已抽{self.draws}次，剩余{exc.balance}币全部保留")
+                    return True
                 except _ContinueReplan:
                     self.ui.operation["phase"] = "completed"
                     self.ui.operation["cancelled"] = "result_recheck_changed"

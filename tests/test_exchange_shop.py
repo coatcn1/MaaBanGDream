@@ -2089,3 +2089,86 @@ def test_pressed_offer_distortion_does_not_allow_conflicting_confirmation(monkey
         flow(ui,None,max_draws=10).run()
     assert current["pressed_offer_reads"]==0
     assert clicks.count((1025,618))==1 and current["gestures"]==[]
+
+
+def balance_limited_ui(*, balance=70, offer=(7,70)):
+    ui,current,clicks=production_budget_ui()
+    current.update(actual_balance=balance,actual_balance_reads=0)
+    ui.reader.draw_offer=lambda image:offer
+    def initial_balance(image):
+        current["actual_balance_reads"]+=1
+        return current["actual_balance"]
+    ui.reader.initial_balance=initial_balance
+    return ui,current,clicks
+
+
+@pytest.mark.parametrize("balance,offer", ((70,(7,70)),(79,(7,70)),(0,(0,0)),(9,(0,0))))
+def test_smaller_explicit_offer_and_three_actual_balances_end_without_consumption(tmp_path,balance,offer):
+    ui,current,clicks=balance_limited_ui(balance=balance,offer=offer)
+    reports=[]
+    f=ExchangeFlow(ui,{"execute":True,"max_draws":600},report=reports.append)
+    assert f.run() and f.draws==0 and f.budget.spent_draws==0
+    assert current["actual_balance_reads"]==3
+    assert current["gestures"]==[] and (1025,618) not in clicks
+    assert ui.operation["phase"]=="not_submitted"
+    assert ui.operation["unaffordable_offer"]["balance"]==balance
+    assert f"已抽0次，剩余{balance}币全部保留" in reports[-1]
+
+
+def test_actual_balance_stop_preserves_already_completed_draws_and_user_budget(tmp_path):
+    ui,current,clicks=balance_limited_ui(balance=170)
+    ui.reader.draw_offer=lambda image:(min(10,current["actual_balance"]//10),min(100,current["actual_balance"]//10*10))
+    original_swipe=ui.context.tasker.controller.post_swipe
+    def swipe(*args):
+        job=original_swipe(*args)
+        wait=job.wait
+        def complete():
+            wait()
+            current["actual_balance"]-=100
+        job.wait=complete
+        return job
+    ui.context.tasker.controller.post_swipe=swipe
+    reports=[]
+    f=ExchangeFlow(ui,{"execute":True,"max_draws":600},report=reports.append)
+    assert f.run() and f.draws==10 and f.budget.spent_draws==10 and f.budget.remaining==590
+    assert len(current["gestures"])==1 and clicks.count((1025,618))==1
+    assert current["actual_balance_reads"]==3 and ui.current_state.cans is None
+    assert "已抽10次，剩余70币全部保留" in reports[-1]
+
+
+@pytest.mark.parametrize("balance,offer", ((100,(7,70)),(60,(7,70)),(70,(7,60)),(70,(11,110)),(70,(7,100)),(70,(0,0))))
+def test_small_offer_conflicting_with_price_or_affordability_still_fails(tmp_path,balance,offer):
+    ui,current,clicks=balance_limited_ui(balance=balance,offer=offer)
+    with pytest.raises(RuntimeError):flow(ui,tmp_path,max_draws=20).run()
+    assert current["gestures"]==[] and (1025,618) not in clicks
+    assert ui.operation["phase"]=="prepared"
+
+
+@pytest.mark.parametrize("change", ("balance","offer","page","stop"))
+def test_actual_balance_stop_requires_stable_fresh_page_offer_and_balance(tmp_path,change):
+    ui,current,clicks=balance_limited_ui()
+    read_balance=ui.reader.initial_balance
+    def balance(image):
+        result=read_balance(image)
+        if current["actual_balance_reads"]==1:
+            if change=="balance":current["actual_balance"]=71
+            if change=="offer":ui.reader.draw_offer=lambda image:(6,60)
+            if change=="page":current["page"]="unknown"
+            if change=="stop":ui.context.tasker.stopping=True
+        return result
+    ui.reader.initial_balance=balance
+    f=flow(ui,tmp_path,max_draws=20)
+    with pytest.raises(ExchangeStopped if change=="stop" else (RuntimeError,ValueError)):f.run()
+    assert current["gestures"]==[] and (1025,618) not in clicks
+    assert f.draws==0 and f.budget.spent_draws==0
+
+
+@pytest.mark.parametrize("phase", ("retry_ready","submitted"))
+def test_small_offer_does_not_hide_retry_or_unresolved_consumption(phase):
+    ui,current,clicks=balance_limited_ui()
+    before=state(currency=None)
+    ui.current_state=before
+    ui.begin_operation("pending",before,SimpleNamespace(action="draw",amount=10),{"remaining_draws":20})
+    ui.operation["phase"]=phase
+    assert ui._unaffordable_offer(before,10,(7,70)) is None
+    assert current["actual_balance_reads"]==0 and clicks==[]
