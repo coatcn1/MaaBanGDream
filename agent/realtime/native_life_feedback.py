@@ -9,7 +9,7 @@ import numpy as np
 from .timing_feedback import TimingFeedback, TimingFeedbackDetector, probe_judgement_feedback
 from .native_clocked_feedback import ClockedFeedbackEvidence
 from .native_visual_refresh import NativeVisualRefreshEvidence
-from .native_feedback_ticket import DEFAULT_FEEDBACK_INITIAL_STEP_MS, validate_feedback_initial_step
+from .native_feedback_ticket import DEFAULT_FEEDBACK_INITIAL_STEP_MS, calibration_step_ms, validate_feedback_initial_step
 
 
 class NativeLifeFeedback:
@@ -37,9 +37,15 @@ class NativeLifeFeedback:
         self._target_capture_attempts = 0
         self._target_valid_frames = 0
         self._single_tap_first_effect = False
+        self._calibration_feedback = self._simple and getattr(backend, "_calibration_feedback", False)
+        self._calibration_vote_grade = None
+        self._calibration_frame_grade = None
         # 显示寿命独立于票据、投票及相位槽；丢票或换阶段不能把旧字样变成新判定。
         self._simple_direction_upper = {}
+        self._simple_direction_clear_upper = {}
         self._simple_direction_new = False
+        self._target_direction_onset = None
+        self._target_retrying = False
         self._grade_extractor = detector
         if self._simple and detector is None:
             from .native_judgement_grade import OrdinaryVisualExtractor
@@ -117,6 +123,7 @@ class NativeLifeFeedback:
 
     def _clear_trend(self, reason, *, revoke=True):
         self.votes.clear()
+        self._calibration_vote_grade = None
         self.qualified_direction = self.qualified_at = None
         if revoke:
             revoke_request = getattr(self.backend, "revoke_future_phase", None)
@@ -147,6 +154,10 @@ class NativeLifeFeedback:
 
 
     def _consume_target(self):
+        if self._target_retrying:
+            self.summary['ordinary_retry_targets_finished'] += 1
+        self._target_retrying = False
+        self._target_direction_onset = None
         if self._target is not None:
             self._consumed_tokens.append(self._target.action_token)
         self._target = None
@@ -401,6 +412,8 @@ class NativeLifeFeedback:
             phase_state=self._phase_status.state if self._phase_status else None,
             phase_reason=self._phase_status.terminal_reason if self._phase_status else None,
             cumulative_phase_ms=self._phase_status.cumulative_phase_ms if self._phase_status else None)
+        if self._calibration_feedback:
+            record["calibration_grade"] = self._calibration_frame_grade
         record.update(direction_vote_count=len(self.votes),
                       direction_vote_window_seconds=self.VOTE_WINDOW_SECONDS,
                       oldest_direction_vote_age_ms=(now - self.votes[0][2]) * 1000 if self.votes else None,
@@ -421,7 +434,8 @@ class NativeLifeFeedback:
             direction_display_lifetime_seconds=self.SIMPLE_DIRECTION_LIFETIME_SECONDS if self._simple else None,
             direction_clear_pixels=self.SIMPLE_DIRECTION_CLEAR_PIXELS if self._simple else None,
             first_effect=self._single_tap_first_effect, initial_step_ms=self._initial_step_ms,
-            subsequent_step_ms=30), schema_version=3, capacity=self.SNIFF_CAPACITY, dropped=self.sniff_dropped,
+            subsequent_step_ms=None if self._calibration_feedback else 30,
+            shrink_on_reversal=self._calibration_feedback), schema_version=3, capacity=self.SNIFF_CAPACITY, dropped=self.sniff_dropped,
                     raw_roi_included=False, ignored_reasons=dict(self.ignored_reasons),
                     continuation=dict(post_effect_blank_required=False, new_effect_source_required=True,
                                       direction_vote_window_seconds=self.VOTE_WINDOW_SECONDS,
@@ -482,6 +496,7 @@ class NativeLifeFeedback:
             self._observe_clocked_frame(kind, signals, slow, fast, now)
             return
         self._simple_frame = image
+        self._calibration_frame_grade = None
         state, target = self._state(), self._target
         decision = self._observe_signal(kind, signals, state, now)
         self._sniff(now, kind, slow, fast, decision, target_at_entry or target)
@@ -497,6 +512,9 @@ class NativeLifeFeedback:
                     or kind is not None and kind is not direction and len(signals) == 1):
                 if previous is not None and request_s >= previous:
                     del self._simple_direction_upper[direction]
+                    self._simple_direction_clear_upper[direction] = self._frame_upper_s
+                    if self._target_direction_onset is not None and self._target_direction_onset[0] is direction:
+                        self._target_direction_onset = None
                     self.summary['ordinary_direction_display_cleared'] += 1
                     self._event(dict(event='ordinary-direction-display-cleared', timestamp=now,
                         direction=direction.value, pixels=pixels, opposite_pixels=opposite_pixels,
@@ -508,7 +526,9 @@ class NativeLifeFeedback:
                 continue
             # 图像下界超过上次可见上界整整一秒，旧游戏字样才不可能仍属同次显示。
             expired = previous is not None and request_s > previous + self.SIMPLE_DIRECTION_LIFETIME_SECONDS
-            if kind is direction and len(signals) == 1 and (previous is None or expired):
+            # 空白和后续亮色的曝光区间须严格有序，重叠请求不能证明字样消失后重现。
+            after_clear = request_s >= self._simple_direction_clear_upper.get(direction, float('-inf'))
+            if kind is direction and len(signals) == 1 and (previous is None or expired) and after_clear:
                 self._simple_direction_new = True
                 self.summary['ordinary_direction_displays'] += 1
                 self._event(dict(event='ordinary-direction-display', timestamp=now,
@@ -567,25 +587,52 @@ class NativeLifeFeedback:
                 self._target_blank = True
                 self._target_capture_due = now + self.SAMPLE_INTERVAL_SECONDS
                 if self._simple:
-                    # 宽窗保留较晚判定的机会；若再等完整节拍会撞到后继，按原请求节拍复查。
-                    # 预算采用本次从请求到消费的完整耗时，不预测截图一定能按时完成。
-                    deadline = target.actual_s + self.TICKET_TTL_SECONDS
-                    if state.next_judgement_lower_s is not None:
-                        deadline = min(deadline, state.next_judgement_lower_s)
-                    if self._target_capture_due + (now - request_s) >= deadline:
-                        self._target_capture_due = request_s + self.SAMPLE_INTERVAL_SECONDS
-                    self._target_capture_due = max(now, self._target_capture_due,
-                        self._single_tap_capture_after)
+                    self._retry_simple_target(state, now, 'ordinary-blank-awaiting-render')
                 self._target_prefetched = False
                 return "target-blank-awaiting-render"
             self._consume_target()
             return self._ignore("neutral-target")
         self._blank_baseline = None
-        self._consume_target()
         if self._simple:
             grade = self._grade_extractor.scores(self._simple_frame).get('category')
-            if grade != 'GREAT':
+            if self._calibration_feedback:
+                # 起始偏移较大时可能连续出现 GOOD。只补认完整字形，颜色条本身不够。
+                if grade == 'unknown' and kind is not None:
+                    from .native_judgement_grade import calibration_good_visible
+                    if calibration_good_visible(self._simple_frame):
+                        grade = 'GOOD'
+                self._calibration_frame_grade = grade
+            onset = self._target_direction_onset
+            if onset is not None and (kind is not onset[0] or len(signals) != 1):
+                self._target_direction_onset = onset = None
+            if grade == 'unknown' and kind is not None and len(signals) == 1:
+                # 同一键的有归属新显示可以等字形完整，不能借用其他键或渲染前的起点。
+                if self._simple_direction_new:
+                    self._target_direction_onset = (kind, self._frame_upper_s)
+                self._retry_simple_target(state, now, 'ordinary-grade-awaiting-render')
                 return self._ignore('ordinary-grade-not-great')
+            if grade != 'GREAT' and not (self._calibration_feedback and grade == 'GOOD'):
+                self._consume_target()
+                return self._ignore('ordinary-grade-not-great')
+            if onset is not None and request_s >= onset[1]:
+                self._simple_direction_new = True
+            if (self._calibration_feedback and not self._simple_direction_new
+                    and self.votes and self.votes[-1][0] is kind
+                    and self._calibration_vote_grade is not None):
+                # 方向条可以连续同色。上一票采集结束后执行的另一键出现不同等级，
+                # 才能证明判定已刷新；同一字形持续显示、同键复查均不能重复计票。
+                previous_grade, previous_upper = self._calibration_vote_grade
+                if (grade != previous_grade and target.action_token != self.votes[-1][1]
+                        and target.actual_s - target.clock_uncertainty_ms / 1000 > previous_upper):
+                    self._simple_direction_new = True
+                    self.summary['calibration_grade_refreshes'] += 1
+            if kind is not None and not self._simple_direction_new:
+                # 首图可能仍是前一键字样，保留本键复查；同色本身始终不构成新票。
+                self._retry_simple_target(state, now, 'ordinary-direction-awaiting-refresh')
+                self.summary['ordinary_repeated_direction_displays'] += 1
+                return self._ignore('ordinary-direction-display-not-refreshed')
+        retrying = self._target_retrying
+        self._consume_target()
         if kind is None:
             self._clear_trend("ambiguous-colour")
             return self._ignore("ambiguous-colour")
@@ -595,7 +642,35 @@ class NativeLifeFeedback:
         if not self._source_follows_effect(target):
             self._clear_trend("waiting-effect-execution", revoke=False)
             return self._ignore("waiting-effect-execution")
-        return self._vote_direction(kind, target, now)
+        before = self.summary['direction_votes']
+        decision = self._vote_direction(kind, target, now)
+        if self._calibration_feedback and self.summary['direction_votes'] > before:
+            self.summary[f'calibration_{grade.lower()}_votes'] += 1
+            if self.votes:
+                self._calibration_vote_grade = (grade, self._frame_upper_s)
+        if retrying and self.summary['direction_votes'] > before:
+            self.summary['ordinary_retry_direction_votes'] += 1
+        return decision
+
+    def _retry_simple_target(self, state, now, reason):
+        self.summary[reason] += 1
+        if not self._target_retrying:
+            self._target_retrying = True
+            self.summary['ordinary_retry_targets'] += 1
+        # 基础流可能先送来旧图，不能取消较新的在途请求或提前消耗第二次 post。
+        request_s = self.frame_evidence['request_s']
+        if (self._target_prefetched and self._single_tap_request_s is not None
+                and request_s < self._single_tap_request_s):
+            return
+        deadline = self._target.actual_s + self.TICKET_TTL_SECONDS
+        if state.next_judgement_lower_s is not None:
+            deadline = min(deadline, state.next_judgement_lower_s)
+        due = now + self.SAMPLE_INTERVAL_SECONDS
+        if due + (now - request_s) >= deadline:
+            due = request_s + self.SAMPLE_INTERVAL_SECONDS
+        self._target_capture_due = max(now, due, self._single_tap_capture_after)
+        self._target_prefetched = False
+        # 两次 post 用尽后只复用自然到达的新图，归属窗和 TTL 仍由原门禁终止。
 
     def _vote_direction(self, kind, target, now, *, observed_s=None, refresh_id=None, refresh_context=None):
         if refresh_id is not None and refresh_context is None:
@@ -639,7 +714,7 @@ class NativeLifeFeedback:
             return self._ignore("pending-or-blocked")
         if now - self._last_submit_s < .3:
             return self._ignore("request-cooldown")
-        step = (30. if self._single_tap_first_effect else float(self._initial_step_ms)) if self._simple else 15.
+        step = self._direction_step_ms(kind)
         delta = step if kind is TimingFeedback.FAST else -step
         # 每次提交消耗当前三票，拒绝也必须从全新目标重新收集，不能定时重放。
         self._last_submit_s = now
@@ -663,6 +738,13 @@ class NativeLifeFeedback:
         else:
             self._reset_observation_epoch(now, "request-not-accepted")
         return "requested" if accepted else "request-rejected"
+
+    def _direction_step_ms(self, kind):
+        if self._calibration_feedback:
+            return calibration_step_ms(self._initial_step_ms, self._effect_status, kind is TimingFeedback.FAST)
+        if self._simple:
+            return 30. if self._single_tap_first_effect else float(self._initial_step_ms)
+        return 15.
 
     def _drain_visual_refresh(self, now):
         try:
@@ -864,7 +946,7 @@ class NativeLifeFeedback:
             self._effect_status = effect
             # 只有真实反向应用释放了完整一步余量，才解除对应方向的上限阻塞。
             cumulative = effect.cumulative_phase_ms
-            release_room = (200 - (30 if self._single_tap_first_effect else self._initial_step_ms)) if self._simple else 185
+            release_room = 200 - self._direction_step_ms(self._blocked_direction)
             if (self._blocked_direction is TimingFeedback.FAST and cumulative <= release_room
                     or self._blocked_direction is TimingFeedback.SLOW and cumulative >= -release_room):
                 self._blocked_direction = None

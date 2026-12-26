@@ -24,6 +24,122 @@ def record(song, *, hit=100, miss=0, fast=0, slow=0, survived=True):
             "completed": True, "confidence": 1.0}
 
 
+def feedback_round(phase=-75, initial=0):
+    effect = dict(run_id="round", owner="feedback", state="applied", feedback_source="ordinary-single-tap",
+                  owner_cumulative_phase_ms=phase, cumulative_phase_ms=phase, delta_ms=-30,
+                  first_affected_action_token=9, first_affected_chunk_sequence=2)
+    feedback = dict(enabled=True, ordinary_single_tap_enabled=True, last_applied_effect=effect,
+                    phase_status=dict(run_id="round", state="rejected", cumulative_phase_ms=phase, delta_ms=15))
+    timing = dict(sample_columns=["action_token", "chunk_sequence", "actual_engine_s"], samples=[[9, 2, 5.1]])
+    return dict(record("song-A", slow=80), engine_mode="native", mode="calibration-rehearsal",
+                initial_timing_offset_ms=initial, timing_offset_ms=initial, run_id="round",
+                native=dict(life_feedback=feedback, frozen_timing_offset_ms=initial, execution_timing=timing))
+
+
+@pytest.mark.parametrize("initial,phase,expected", [(0, -75, 75), (10, -30, 40), (50, 45, 5),
+                                                     (20, 0, 20), (220, -45, 250), (-230, 45, -250)])
+def test_executed_rehearsal_phase_replaces_whole_song_estimate(initial, phase, expected):
+    data = feedback_round(phase, initial)
+    for _ in range(2):
+        assert calibration_action_module.rehearsal_suggestion(
+            data, calibration_action_module.result_from_mapping(data), initial) == expected
+        assert data["calibration_offset_source"] == "executed-phase"
+        assert data["suggested_timing_offset_ms"] == expected
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_failed_rehearsal_rejects_strongly_contradicted_phase_without_adding_it(sign):
+    data = feedback_round(45 * sign, initial=7)
+    data.update(survived=False, perfect=182, great=126, good=125, bad=81, miss=258,
+                fast=57 if sign > 0 else 275, slow=275 if sign > 0 else 57)
+    result = calibration_action_module.result_from_mapping(data)
+    for _ in range(2):
+        assert calibration_action_module.rehearsal_suggestion(data, result, 7) == 7 + 16 * sign
+        assert data["calibration_offset_source"] == "result-phase-conflict"
+        assert data["calibration_phase_ms"] == 45 * sign
+
+
+@pytest.mark.parametrize("survived,miss,fast,slow", [
+    (True, 258, 57, 275), (False, 9, 57, 275), (False, 258, 10, 42),
+    (False, 258, 115, 217), (False, 258, 275, 57),
+])
+def test_mixed_result_is_not_a_second_correction(survived, miss, fast, slow):
+    data = feedback_round(45)
+    data.update(survived=survived, perfect=440-miss, great=332, miss=miss, fast=fast, slow=slow)
+    assert calibration_action_module.rehearsal_suggestion(
+        data, calibration_action_module.result_from_mapping(data), 0) == -45
+    assert data["calibration_offset_source"] == "executed-phase"
+
+
+def test_no_applied_request_uses_whole_song_estimate():
+    data = feedback_round(0)
+    data["native"]["life_feedback"]["last_applied_effect"] = None
+    assert calibration_action_module.rehearsal_suggestion(
+        data, calibration_action_module.result_from_mapping(data), 0) == 48
+    assert data["calibration_offset_source"] == "result"
+
+
+@pytest.mark.parametrize("fault", ["wrong-run", "foreign", "unexecuted", "mixed", "stale", "missing"])
+def test_bad_feedback_evidence_cannot_reuse_whole_song_estimate(fault):
+    data = feedback_round()
+    feedback = data["native"]["life_feedback"]
+    if fault == "wrong-run":
+        data["run_id"] = "other"
+    elif fault == "foreign":
+        feedback["last_applied_effect"]["owner"] = "game-clock"
+    elif fault == "unexecuted":
+        data["native"]["execution_timing"]["samples"][0][1] = 3
+    elif fault == "mixed":
+        feedback["phase_status"]["cumulative_phase_ms"] = 0
+    elif fault == "stale":
+        data["native"]["frozen_timing_offset_ms"] = 10
+    else:
+        feedback["last_applied_effect"] = None
+    with pytest.raises(ValueError, match="微调证据"):
+        calibration_action_module.rehearsal_suggestion(
+            data, calibration_action_module.result_from_mapping(data), 0)
+
+
+@pytest.mark.parametrize("fault", ["none", "unexecuted", "formal-enabled"])
+def test_native_calibration_validates_frozen_net_offset_once(tmp_path, monkeypatch, fault):
+    from agent.realtime.live_session import reset_live_run
+
+    reset_live_run(mode="calibration", difficulty="Expert")
+    calls = []
+    def run_task(entry, override):
+        params = next(node["custom_action_param"] for node in override.values()
+                      if "calibration_report" in node.get("custom_action_param", {}))
+        calls.append((params["run_mode"], params["timing_offset_ms"]))
+        if len(calls) == 1:
+            data = feedback_round()
+            if fault == "unexecuted":
+                data["native"]["execution_timing"]["samples"] = []
+        else:
+            data = dict(record("song-A", fast=80), engine_mode="native", mode="calibration-formal",
+                        native=dict(life_feedback=dict(enabled=fault == "formal-enabled")))
+        path = Path(params["calibration_report"])
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return SimpleNamespace(status=SimpleNamespace(succeeded=True))
+    job = SimpleNamespace(wait=lambda: SimpleNamespace(get=lambda: object()))
+    controller = SimpleNamespace(post_screencap=lambda: job)
+    context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=controller), run_task=run_task)
+    monkeypatch.setattr(calibration_action_module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(calibration_action_module, "calibration_difficulty", lambda: "Expert")
+    monkeypatch.setattr(calibration_action_module, "calibration_song_mode", lambda: "current")
+    monkeypatch.setattr(calibration_action_module, "calibration_resume_mode", lambda: "auto")
+    monkeypatch.setattr(calibration_action_module, "frame_resolution", lambda image: (1280, 720))
+    monkeypatch.setattr(RealtimeProfileStore, "runtime_options", lambda self: {
+        "calibration_note_speeds": {"Expert": 5.0}, "native_realtime_enabled": True,
+        "native_life_feedback_enabled": True, "play_failure_retry_count": 0})
+    assert RealtimeCalibration().run(context, SimpleNamespace(custom_action_param="{}")) is True
+    assert calls == [("calibration-rehearsal", 0)] + (
+        [] if fault == "unexecuted" else [("calibration-formal", 75)])
+    session = json.loads(next((tmp_path / "profiles/calibration-sessions").glob("*.json")).read_text(encoding="utf-8"))
+    assert session["status"] == ("accepted" if fault == "none" else "paused")
+    assert session["current_offset_ms"] == (0 if fault == "unexecuted" else 75)
+
+
 def test_warm_start_prefers_pinned_accepted_profile(tmp_path):
     store = RealtimeProfileStore(tmp_path / "profiles")
     created = store.write({
@@ -386,7 +502,8 @@ def test_user_stop_after_nested_round_is_neutral_before_result_lookup(
     assert "RealtimeCalibration failed=" not in output
 
 
-def test_completed_calibration_result_error_pauses_neutrally_after_budget_without_accepting_profile(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("survived", [True, False])
+def test_completed_calibration_result_error_pauses_neutrally_after_budget_without_accepting_profile(monkeypatch, tmp_path, capsys, survived):
     class Job:
         def wait(self):
             return self
@@ -402,7 +519,7 @@ def test_completed_calibration_result_error_pauses_neutrally_after_budget_withou
             session = json.loads(next((tmp_path / "profiles/calibration-sessions").glob("*.json")).read_text(encoding="utf-8"))
             Path(session["attempts"][-1]["report_path"]).parent.mkdir(parents=True, exist_ok=True)
             Path(session["attempts"][-1]["report_path"]).write_text(json.dumps({
-                "valid": False, "completed": True, "survived": True,
+                "valid": False, "completed": True, "survived": survived,
                 "song_id": "song-A", "technical_reason": "PGGBM digits unstable",
             }), encoding="utf-8")
         return SimpleNamespace(status=SimpleNamespace(succeeded=True))
@@ -417,7 +534,8 @@ def test_completed_calibration_result_error_pauses_neutrally_after_budget_withou
     })
     assert RealtimeCalibration().run(context, SimpleNamespace(custom_action_param="{}")) is True
     assert len(calls) == 1
-    assert "pending_stage=" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "pending_stage=" in output and "校准已暂停" in output
     profiles = list((tmp_path / "profiles").glob("*.json"))
     assert all(json.loads(path.read_text(encoding="utf-8")).get("accepted") is not True for path in profiles)
 

@@ -1888,7 +1888,7 @@ def _completed_play_harness(
         assert kwargs["cooperative_mode"] is (run_mode in ("cooperative", "versus"))
         assert kwargs["robust_navigation"] is True
         assert kwargs["timeout_seconds"] == 180.0
-        assert kwargs["pggbm_read_timeout_seconds"] == (None if calibration_report else 3.0)
+        assert kwargs["pggbm_read_timeout_seconds"] == 3.0
         if collection_exception is not None:
             raise collection_exception
         if collect_callback is not None:

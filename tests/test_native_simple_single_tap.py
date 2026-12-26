@@ -15,12 +15,12 @@ from test_native_life_feedback import _feedback_image
 from test_native_random_great import ENABLED, write_chart
 
 
-def fixture(initial_step=45):
+def fixture(initial_step=45, *, calibration=False):
     stream = FeedbackTicketStream("simple")
     requests = []
     state = [NativePhaseStatus("simple", 0)]
     backend = SimpleNamespace(_simple_single_tap_feedback=True, _run_id="simple",
-        _life_feedback_initial_step_ms=initial_step,
+        _life_feedback_initial_step_ms=initial_step, _calibration_feedback=calibration,
         _native_input_stop_requested=threading.Event(), _random_great_feedback_enabled=True,
         _random_great_feedback_disabled_reason=None,
         feedback_observation_snapshot=stream.snapshot, phase_status_snapshot=lambda: state[0],
@@ -74,6 +74,41 @@ def test_three_executed_ordinary_keys_request_without_perfect_and_then_new_keys_
     assert requests[1][2]["ordinary_action_tokens"] == (4, 5, 6)
 
 
+@pytest.mark.parametrize("initial", [30, 37, 45])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_rehearsal_limits_reversals_and_recovers_on_repeated_direction(initial, sign):
+    _, stream, state, sampler, requests = fixture(initial, calibration=True)
+    phase = 0
+    for index, step in enumerate([initial, 30, 30, -15, 8, -8, 8, 15, 30, -15, -30]):
+        expected = sign * step
+        direction = TimingFeedback.FAST if expected > 0 else TimingFeedback.SLOW
+        for token in range(3 * index + 1, 3 * index + 4):
+            observe(stream, sampler, token, token * .2, direction, refreshed=True)
+        assert len(requests) == index + 1
+        assert requests[-1][0] == expected
+        phase += expected
+        state[0] = NativePhaseStatus("simple", index + 1, state="applied", owner="feedback",
+            delta_ms=expected, cumulative_phase_ms=phase, original_observed_s=requests[-1][1],
+            first_adjusted_due_s=token * .2 + .1, first_affected_chunk_sequence=1,
+            first_affected_action_token=token + 1, event_cursor=index + 1)
+        sampler.refresh_phase_status(token * .2 + .1)
+        sampler.refresh_phase_status(token * .2 + .11)
+
+
+def test_rehearsal_does_not_shrink_on_expired_or_rejected_requests():
+    backend, stream, state, sampler, requests = fixture(calibration=True)
+    for token in range(1, 4):
+        observe(stream, sampler, token, token * .2, refreshed=True)
+    state[0] = NativePhaseStatus("simple", 1, state="expired", owner="feedback",
+        delta_ms=-45, original_observed_s=requests[-1][1], event_cursor=1)
+    sampler.refresh_phase_status(.7)
+    backend.request_future_phase = lambda delta, *args, **kw: requests.append((delta,)) or False
+    for token in range(4, 10):
+        direction = TimingFeedback.FAST if token < 7 else TimingFeedback.SLOW
+        observe(stream, sampler, token, token * .2, direction, refreshed=True)
+    assert [row[0] for row in requests] == [-45, 45, -45]
+
+
 def test_first_anomaly_keeps_uniform_sampling_without_repolling_same_token():
     _, stream, _, sampler, requests = fixture()
     observe(stream, sampler, 1, .1)
@@ -109,6 +144,36 @@ def test_mixed_direction_restarts_three_key_trend():
     observe(stream, sampler, 6, .6, refreshed=True)
     assert [r[0] for r in requests] == [-45.]
     assert requests[0][2]["ordinary_action_tokens"] == (4, 5, 6)
+
+
+@pytest.mark.parametrize("direction, expected", [(TimingFeedback.SLOW, -45), (TimingFeedback.FAST, 45)])
+def test_rehearsal_counts_independent_grade_changes_without_recounting_same_display(monkeypatch, direction, expected):
+    from agent.realtime import native_judgement_grade
+
+    _, stream, _, sampler, requests = fixture(calibration=True)
+    grades = iter(["unknown", "unknown", "GREAT", "GREAT", "unknown"])
+    sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category=next(grades)))
+    monkeypatch.setattr(native_judgement_grade, "calibration_good_visible", lambda image: True)
+    for token in range(1, 6):
+        observe(stream, sampler, token, token * .15, direction)
+    assert [row[0] for row in requests] == [expected]
+    assert requests[0][2]["ordinary_action_tokens"] == (1, 3, 5)
+    assert sampler.summary["calibration_grade_refreshes"] == 2
+    assert sampler.summary["calibration_good_votes"] == 2
+    assert sampler.summary["calibration_great_votes"] == 1
+
+
+@pytest.mark.parametrize("calibration, recognized, votes", [(False, True, 0), (True, False, 0), (True, True, 1)])
+def test_unconfirmed_or_persistent_good_never_triggers_adjustment(monkeypatch, calibration, recognized, votes):
+    from agent.realtime import native_judgement_grade
+
+    _, stream, _, sampler, requests = fixture(calibration=calibration)
+    sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category="unknown"))
+    monkeypatch.setattr(native_judgement_grade, "calibration_good_visible", lambda image: recognized)
+    for token in range(1, 6):
+        observe(stream, sampler, token, token * .15)
+    assert sampler.summary["direction_votes"] == votes
+    assert not requests
 
 
 def test_not_great_does_not_vote_or_enable_burst():
@@ -224,7 +289,7 @@ def test_phase_limit_at_180_keeps_fast_blocked_until_full_next_step_room():
     assert sampler._blocked_direction is None
 
 
-def cpp_three_vote_request(direction, initial_step=45, uncertainty_ms=.5):
+def cpp_three_vote_request(direction, initial_step=45, uncertainty_ms=.5, *, calibration=False):
     from agent.realtime.native_feedback_ticket import FeedbackReceiptIdentityChain
     from agent.realtime.native_random_great import build_random_great_feedback_plan
     from test_native_life_feedback import _phase_backend
@@ -234,6 +299,7 @@ def cpp_three_vote_request(direction, initial_step=45, uncertainty_ms=.5):
         (*row[:5], uncertainty_ms) for row in backend._phase_receipts)
     backend._simple_single_tap_feedback = True
     backend._life_feedback_initial_step_ms = initial_step
+    backend._calibration_feedback = calibration
     backend._feedback_tickets = FeedbackTicketStream("test")
     actions = [dict(kind="tap", due_s=at, lane=index, contact=-1, note_index=index,
         target_x=190 + 150 * index, flick_direction=None) for index, at in enumerate((.1, .2, .3))]
@@ -275,6 +341,21 @@ def test_real_cpp_receipts_feed_three_votes_and_apply_once(direction, expected, 
     assert session.future_phase_offset_ms == expected
     backend._consume_phase_candidate()
     assert session.future_phase_offset_ms == expected
+
+
+def test_native_rehearsal_checks_floor_and_recovery_steps_in_cpp():
+    backend, session = cpp_three_vote_request(TimingFeedback.SLOW, calibration=True)
+    tokens = tuple(token for event in backend._feedback_tickets.events
+                   if event["event"] == "ticket-created" for token in event["action_tokens"])
+    backend._consume_phase_candidate()
+    assert session.future_phase_offset_ms == -45
+    for step, wrong in ((15, 30), (-8, -4), (8, 4), (15, 8), (30, 15), (-15, -30)):
+        before = session.future_phase_offset_ms
+        assert not backend.request_future_phase(wrong, .9, ordinary_action_tokens=tokens)
+        assert backend.request_future_phase(step, .9, ordinary_action_tokens=tokens)
+        backend._consume_phase_candidate()
+        assert backend.phase_status_snapshot().state == "applied"
+        assert session.future_phase_offset_ms == pytest.approx(before + step)
 
 
 @pytest.mark.parametrize("uncertainty_ms", [1.3457, 20.0])
@@ -678,3 +759,134 @@ def test_weak_frames_keep_existing_display_alive_without_manufacturing_refresh()
         sample_pixels(sampler, request, request + .02, fast=493)
     observe(stream, sampler, 2, 2.2, TimingFeedback.FAST)
     assert sampler.summary['direction_votes'] == 1
+
+
+@pytest.mark.parametrize('direction', list(TimingFeedback))
+def test_repeated_first_image_keeps_target_for_ordered_clear_and_new_display(direction):
+    _, stream, _, sampler, _ = fixture()
+    observe(stream, sampler, 1, 1., direction)
+    observe(stream, sampler, 2, 1.15, direction)
+    assert sampler._target.action_token == 2
+    due = sampler.capture_due(1.205)
+    assert due is not None
+    sampler.capture_requested(due)
+    sample_frame(sampler, sampler.last_sequence + 1, due, due + .01)
+    # 两次主动请求用尽仍可用自然流证明消失重现，不能发第三次请求。
+    assert sampler.capture_due(due + .011) is None
+    assert not sampler.capture_request_due(due + .02)
+    sample_frame(sampler, sampler.last_sequence + 1, due + .02, due + .03, direction)
+    assert sampler.summary['direction_votes'] == 2
+    assert sampler._target is None
+    sample_frame(sampler, sampler.last_sequence + 1, due + .04, due + .05, direction)
+    assert sampler.summary['direction_votes'] == 2
+
+
+@pytest.mark.parametrize('direction', list(TimingFeedback))
+def test_same_colour_second_image_never_becomes_another_vote(direction):
+    _, stream, _, sampler, requests = fixture()
+    observe(stream, sampler, 1, 1., direction)
+    observe(stream, sampler, 2, 1.15, direction)
+    due = sampler.capture_due(1.205)
+    sampler.capture_requested(due)
+    sample_frame(sampler, sampler.last_sequence + 1, due, due + .01, direction)
+    assert sampler.capture_due(due + .011) is None
+    assert not sampler.capture_request_due(due + .04)
+    assert sampler.summary['direction_votes'] == 1
+    assert not requests
+    assert sampler.capture_due(1.351) is None
+    assert sampler._target is None
+
+
+@pytest.mark.parametrize('direction', list(TimingFeedback))
+def test_unknown_new_onset_can_be_confirmed_once_by_same_target(direction):
+    _, stream, _, sampler, _ = fixture()
+    sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category='unknown'))
+    observe(stream, sampler, 1, 1., direction)
+    assert sampler._target.action_token == 1
+    due = sampler.capture_due(1.055)
+    sampler.capture_requested(due)
+    sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category='GREAT'))
+    sample_frame(sampler, sampler.last_sequence + 1, due, due + .01, direction)
+    assert sampler.summary['direction_votes'] == 1
+    sample_frame(sampler, sampler.last_sequence + 1, due + .02, due + .03, direction)
+    assert sampler.summary['direction_votes'] == 1
+
+
+@pytest.mark.parametrize('boundary', ['next-key', 'overlap', 'reused', 'perfect', 'expired', 'stop'])
+def test_unknown_onset_cannot_cross_target_or_frame_boundaries(boundary):
+    backend, stream, _, sampler, _ = fixture()
+    sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category='unknown'))
+    observe(stream, sampler, 1, 1.)
+    sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category='GREAT'))
+    if boundary == 'next-key':
+        observe(stream, sampler, 2, 1.15)
+    elif boundary == 'overlap':
+        sample_frame(sampler, sampler.last_sequence + 1, 1.04, 1.065, TimingFeedback.SLOW)
+    elif boundary == 'reused':
+        sample_frame(sampler, sampler.last_sequence + 1, 1.07, 1.08, TimingFeedback.SLOW, reused=True)
+    elif boundary == 'perfect':
+        sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category='PERFECT'))
+        sample_frame(sampler, sampler.last_sequence + 1, 1.07, 1.08, TimingFeedback.SLOW)
+        sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category='GREAT'))
+        sample_frame(sampler, sampler.last_sequence + 1, 1.09, 1.10, TimingFeedback.SLOW)
+    elif boundary == 'expired':
+        sample_frame(sampler, sampler.last_sequence + 1, 1.21, 1.22, TimingFeedback.SLOW)
+    else:
+        backend._native_input_stop_requested = threading.Event()
+        backend._native_input_stop_requested.set()
+        assert sampler.capture_due(1.07) is None
+        sample_frame(sampler, sampler.last_sequence + 1, 1.07, 1.08, TimingFeedback.SLOW)
+    assert sampler.summary['direction_votes'] == 0
+
+
+@pytest.mark.parametrize('request_s, expected', [(1.219, 1), (1.221, 2)])
+def test_retry_clear_requires_nonoverlapping_new_colour(request_s, expected):
+    _, stream, _, sampler, _ = fixture()
+    observe(stream, sampler, 1, 1.)
+    observe(stream, sampler, 2, 1.15)
+    sample_pixels(sampler, 1.205, 1.220)
+    sample_pixels(sampler, request_s, 1.24, slow=1900)
+    assert sampler.summary['direction_votes'] == expected
+    if expected == 1:
+        sample_pixels(sampler, 1.25, 1.26, slow=1900)
+        assert sampler.summary['direction_votes'] == 1
+
+
+def test_repeated_colour_can_be_replaced_by_opposite_new_great():
+    _, stream, _, sampler, _ = fixture()
+    observe(stream, sampler, 1, 1.)
+    observe(stream, sampler, 2, 1.15)
+    sample_frame(sampler, sampler.last_sequence + 1, 1.215, 1.23, TimingFeedback.FAST)
+    assert sampler.summary['direction_votes'] == 2
+    assert sampler.summary['ordinary_retry_direction_votes'] == 1
+    assert [vote[0] for vote in sampler.votes] == [TimingFeedback.FAST]
+
+
+def test_repeated_old_base_frame_does_not_cancel_newer_prefetch():
+    _, stream, _, sampler, _ = fixture()
+    observe(stream, sampler, 1, 1.)
+    execute_ticket(stream, 2, 1.15)
+    sampler.capture_due(1.151)
+    sampler.capture_requested(1.19)
+    sample_frame(sampler, sampler.last_sequence + 1, 1.18, 1.20, TimingFeedback.SLOW)
+    assert sampler._target_prefetched
+    assert sampler._target_capture_attempts == 1
+    assert sampler.capture_due(1.20) == pytest.approx(1.22)
+    assert not sampler.capture_request_due(1.22)
+
+
+@pytest.mark.parametrize('boundary', ['published-successor', 'executed-successor', 'phase-epoch'])
+def test_retry_never_bypasses_successor_or_phase_boundary(boundary):
+    _, stream, state, sampler, _ = fixture()
+    sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category='unknown'))
+    observe(stream, sampler, 1, 1.)
+    sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category='GREAT'))
+    if boundary == 'published-successor':
+        snapshot = stream.snapshot()
+        sampler.backend.feedback_observation_snapshot = lambda: replace(snapshot, next_judgement_lower_s=1.075)
+    elif boundary == 'executed-successor':
+        execute_ticket(stream, 2, 1.07)
+    else:
+        state[0] = replace(state[0], request_sequence=1, state='revoked', event_cursor=1)
+    sample_frame(sampler, sampler.last_sequence + 1, 1.07, 1.08, TimingFeedback.SLOW)
+    assert sampler.summary['direction_votes'] == 0

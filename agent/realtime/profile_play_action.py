@@ -3683,9 +3683,8 @@ class RealtimeProfilePlay(CustomAction):
                     lambda: context.tasker.stopping,
                     before_input=lambda: _fresh_foreground_controller(context),
                     timeout_seconds=180.0,
-                    pggbm_read_timeout_seconds=(
-                        None if params.get("calibration_report") else RESULT_JUDGEMENT_READ_TIMEOUT_SECONDS
-                    ),
+                    # 校准也只在成绩页短时复读，缺少可信成绩时保留当前校准阶段。
+                    pggbm_read_timeout_seconds=RESULT_JUDGEMENT_READ_TIMEOUT_SECONDS,
                     expected_notes=(
                         selected_chart.expected_notes
                         if selected_chart is not None else None

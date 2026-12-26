@@ -12,6 +12,18 @@ JUDGEMENT_KINDS = frozenset({"tap", "flick", "down", "up"})
 DEFAULT_FEEDBACK_INITIAL_STEP_MS = 45
 
 
+def calibration_step_ms(initial_step, last_effect, fast):
+    """排练只按上次真实应用调档，重复读取、拒绝或过期都不改变步幅。"""
+    if last_effect is None:
+        return initial_step
+    previous = last_effect.delta_ms
+    if (previous > 0) != fast:
+        # 换向时收窄一档，持续换向仍保留足以纠偏的最小步幅。
+        return 15 if abs(previous) >= 30 else 8
+    # 新一组同向证据说明仍有偏差，逐档恢复，但不重用首次大步。
+    return 15 if abs(previous) == 8 else 30
+
+
 def validate_feedback_initial_step(value):
     if type(value) is not int or not 30 <= value <= 45:
         raise ValueError("native_life_feedback_initial_step_ms 必须是 30..45 的整数")

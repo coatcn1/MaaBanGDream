@@ -111,7 +111,8 @@ class Backend:
 
 
 def setup_route(monkeypatch, tmp_path, selection_params, options):
-    performance_settings_action.clear_verified_settings()
+    # 隔离模拟的已验证 Profile，防止后续用例尝试读取本机的 accepted.json。
+    monkeypatch.setattr(performance_settings_action, "_VERIFIED", {})
     controller = Controller()
     context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=controller))
     difficulty = selection_params["difficulty"]
@@ -230,22 +231,44 @@ def test_nonformal_mode_is_not_upgraded_by_formal_gate(monkeypatch, tmp_path, ro
     gate = route["RealtimeLiveRehearsalSettingsGate"] if mode == "rehearsal" else route["RealtimeLiveFormalSettingsGate"]
     assert performance_settings_action.RealtimePerformanceSettingsGate()._run(env.context, gate)
     assert current_live_run().mode == mode
-    assert env.backends[0].options["life_feedback_enabled"] is False
-    assert "observation_clock_trial_enabled" not in env.backends[0].options
-    assert "visual_refresh_enabled" not in env.backends[0].options
+    enabled = mode == "calibration-rehearsal"
+    assert env.backends[0].options["life_feedback_enabled"] is enabled
+    assert env.backends[0].options.get("observation_clock_trial_enabled", False) is enabled
+    assert env.backends[0].options.get("visual_refresh_enabled", False) is enabled
 
 
 @pytest.mark.parametrize("mode", ["calibration-rehearsal", "calibration-formal"])
-def test_actual_calibration_override_keeps_feedback_disabled(monkeypatch, tmp_path, routes, mode):
+@pytest.mark.parametrize("life", [False, True])
+@pytest.mark.parametrize("initial_step", [30, 37, 45])
+def test_actual_calibration_override_freezes_rehearsal_feedback_only(monkeypatch, tmp_path, routes, mode, life, initial_step):
     _, effective = routes
     route = effective[mode]
     env = setup_route(monkeypatch, tmp_path, route["RealtimeLiveDifficulty"], {
-        "native_realtime_enabled": True, "native_life_feedback_enabled": True,
+        "native_realtime_enabled": True, "native_life_feedback_enabled": life,
+        "native_life_feedback_initial_step_ms": initial_step,
+        "native_random_great_enabled": True, "cooperative_jitter_enabled": True,
     })
     assert performance_settings_action.RealtimePerformanceSettingsGate()._run(
         env.context, route["RealtimeLiveFormalSettingsGate"])
     assert current_live_run().mode == mode
-    assert env.backends[0].options["life_feedback_enabled"] is False
+    enabled = life and mode == "calibration-rehearsal"
+    backend = env.backends[0]
+    assert backend.options["life_feedback_enabled"] is enabled
+    assert backend.options["life_feedback_initial_step_ms"] == initial_step
+    assert backend.options.get("observation_clock_trial_enabled", False) is enabled
+    assert backend.options.get("visual_refresh_enabled", False) is enabled
+    # 即使保存的多人选项全开，校准也不能漏键或主动制造 GREAT。
+    from agent.realtime.native_random_great import random_great_enabled
+    assert backend.options["cooperative_jitter_enabled"] is False
+    assert not random_great_enabled(backend.options["random_great_options"], backend.options["start_gate_mode"])
+    assert env.selection.path == tmp_path / "chart.json"
+    env.options.update(native_life_feedback_enabled=not life, native_life_feedback_initial_step_ms=45 if initial_step != 45 else 30)
+    env.prepare(controller=env.controller, live_run=current_live_run(), difficulty="Expert",
+                project_root=tmp_path, runtime_options=env.options)
+    rebuilt = env.backends[-1]
+    assert rebuilt.options["life_feedback_enabled"] is enabled
+    assert rebuilt.options["life_feedback_initial_step_ms"] == initial_step
+    assert rebuilt.options.get("visual_refresh_enabled", False) is enabled
 
 
 def test_invalid_explicit_mode_does_not_enable_feedback(monkeypatch, tmp_path, routes):

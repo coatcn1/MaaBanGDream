@@ -25,7 +25,7 @@ from .playfield_monitor import LANE_CENTERS, PlayfieldDetector
 from .prepare_popup import CooperativePreparePopupDetector
 from .native_start_evidence import shared_start_evidence_writer
 from .native_feedback_ticket import (
-    DEFAULT_FEEDBACK_INITIAL_STEP_MS, FeedbackTicketStream, SingleTapEligibility, validate_feedback_initial_step,
+    DEFAULT_FEEDBACK_INITIAL_STEP_MS, FeedbackTicketStream, SingleTapEligibility, calibration_step_ms, validate_feedback_initial_step,
 )
 from .native_observation_clock import (
     ClockIdentity, JLOG_DEVICE_UNCERTAINTY_S, ObservationClockSnapshot, device_time_enclosure,
@@ -1070,6 +1070,7 @@ class NativeMinitouchBackend:
             device is None if require_probe is None else bool(require_probe)
         )
         normalized_start_mode = str(start_gate_mode or "realtime").strip().lower()
+        self._calibration_feedback = self._simple_single_tap_feedback and normalized_start_mode == "calibration-rehearsal"
         start_policy = resolve_native_start_gate_policy(start_gate_mode)
         self._stale_start_capture_guard_enabled = (
             normalized_start_mode == "cooperative"
@@ -3599,7 +3600,12 @@ class NativeMinitouchBackend:
                     self._phase_request_rejection_reason = 'ordinary-single-tap-large-step-unavailable'
                     return False
                 initial_step = getattr(self, '_life_feedback_initial_step_ms', DEFAULT_FEEDBACK_INITIAL_STEP_MS)
-                allowed_steps = {-initial_step, -30., 30., initial_step}
+                if getattr(self, "_calibration_feedback", False):
+                    # 小步仅对本轮排练开放，发送端用最新应用回执独立核对方向和幅度。
+                    expected = calibration_step_ms(initial_step, self.phase_effect_snapshot(), delta_ms > 0)
+                    allowed_steps = {expected, -expected}
+                else:
+                    allowed_steps = {-initial_step, -30., 30., initial_step}
                 if delta_ms not in allowed_steps:
                     self._phase_request_rejection_reason = "invalid-request"
                     return False
@@ -3608,7 +3614,7 @@ class NativeMinitouchBackend:
                     if not callable(capability) or capability() is not True:
                         self._phase_request_rejection_reason = 'ordinary-single-tap-45ms-unavailable'
                         return False
-                elif delta_ms not in {-30., 30.}:
+                elif 30. < abs(delta_ms) < 45.:
                     capability = getattr(self._session, 'supports_ordinary_single_tap_step_range', None)
                     if not callable(capability) or capability() is not True:
                         self._phase_request_rejection_reason = 'ordinary-single-tap-step-range-unavailable'

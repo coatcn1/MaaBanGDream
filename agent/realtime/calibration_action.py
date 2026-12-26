@@ -30,6 +30,7 @@ from .calibration_session import (
     REHEARSAL_STAGES,
 )
 from .rehearsal_action import frame_resolution
+from .calibration_offset import rehearsal_suggestion
 from .result_parser import LiveResult, adjusted_timing_offset
 from .runtime_options import (
     calibration_difficulty,
@@ -587,9 +588,14 @@ class RealtimeCalibration(CustomAction):
                     try:
                         result = result_from_mapping(record)
                         if not formal:
-                            effective = int(record.get("timing_offset_ms", offset))
-                            raw = adjusted_timing_offset(effective, result)
-                            suggested = max(offset - 60, min(offset + 60, raw))
+                            suggested = rehearsal_suggestion(record, result, offset)
+                            print(
+                                f"RealtimeCalibration source={record['calibration_offset_source']} "
+                                f"initial_ms={offset} phase_ms={record['calibration_phase_ms']} "
+                                f"candidate_ms={suggested}", flush=True,
+                            )
+                        elif (record.get("native") or {}).get("life_feedback", {}).get("enabled"):
+                            raise ValueError("正式验证启用了局内微调，无法确认固定偏移")
                     except (KeyError, TypeError, ValueError) as exc:
                         record["valid"] = False
                         record["technical_reason"] = f"成绩报告字段不可用：{type(exc).__name__}: {exc}"
@@ -618,10 +624,15 @@ class RealtimeCalibration(CustomAction):
                     )
                     if (
                         record.get("valid") is False and record.get("completed") is True
-                        and not record.get("life_failed") and record.get("survived", True)
+                        and not record.get("life_failed")
+                        and (not formal or record.get("survived", True))
                     ):
-                        # 原有重试预算已耗尽：中性保留可续跑阶段，不能无限重演
-                        # 已完成歌曲，更不能把缺失成绩的候选 Profile 自动接受。
+                        # 排练允许归零后打完。缺成绩只保留待续阶段，正式归零仍按失败处理。
+                        print(
+                            f"[任务][实时演奏校准][结算][WARNING] 成绩未确认，校准已暂停（{stage}）。"
+                            "未启用新 Profile，下次可选择自动续跑。",
+                            flush=True,
+                        )
                         print(f"RealtimeCalibration result_warning={reason}; pending_stage={stage}; profile_not_accepted=true", flush=True)
                         return True
                     record_failure_reason(
