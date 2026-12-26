@@ -259,6 +259,7 @@ class FeedbackObservationTicket:
     device_uncertainty_s: float = JLOG_DEVICE_UNCERTAINTY_S
     execution_engine_s: float | None = None
     execution_engine_uncertainty_ms: float | None = None
+    input_clock_context: tuple | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,6 +270,8 @@ class FeedbackObservationState:
     last_uncertainty_ms: float | None = None
     next_judgement_lower_s: float | None = None
     judgement_history: tuple = ()
+    input_start_history: tuple = ()
+    input_clock_context: tuple | None = None
 
 
 class FeedbackTicketStream:
@@ -287,6 +290,8 @@ class FeedbackTicketStream:
         self._scheduled = {}
         self._residuals = deque(maxlen=64)
         self._judgement_history = deque(maxlen=64)
+        self._input_start_history = deque(maxlen=64)
+        self._input_clock_context = None
         self._eligible_count = 0
         self._published_until_s = None
         self._final_published = False
@@ -312,7 +317,8 @@ class FeedbackTicketStream:
         next_lower = min(min(self._scheduled.values(), default=float("inf")),
                          horizon if horizon is not None else float("inf")) - margin
         self._snapshot = FeedbackObservationState(ticket, sequence, actual, uncertainty,
-            next_lower if math.isfinite(next_lower) else None, tuple(self._judgement_history))
+            next_lower if math.isfinite(next_lower) else None, tuple(self._judgement_history),
+            tuple(self._input_start_history), self._input_clock_context)
 
     def publish_receipts(self, receipts, *, published_until_s=None, final_chunk=False):
         if published_until_s is not None:
@@ -324,7 +330,7 @@ class FeedbackTicketStream:
         state = self._snapshot
         self._publish(state.ticket, state.judgement_sequence, state.last_actual_s, state.last_uncertainty_ms)
 
-    def observe_commit(self, receipts, actual_s, chunk_sequence, uncertainty, *, device_actual_s=None, execution_engine_s=None, execution_engine_uncertainty_ms=None):
+    def observe_commit(self, receipts, actual_s, chunk_sequence, uncertainty, *, device_actual_s=None, execution_engine_s=None, execution_engine_uncertainty_ms=None, input_start_lower_s=None, input_clock_context=None):
         judgements = [row for row in receipts if row.get("action_kind") in JUDGEMENT_KINDS]
         if not judgements:
             return
@@ -334,6 +340,9 @@ class FeedbackTicketStream:
         state = self._snapshot
         sequence = state.judgement_sequence + len(judgements)
         self._judgement_history.append((state.judgement_sequence + 1, sequence, actual_s, uncertainty))
+        # 下界只能由连续事务最早输入及可信映射提供；RX和commit.end均不能替代。
+        self._input_start_history.append((state.judgement_sequence + 1, sequence, input_start_lower_s, input_clock_context))
+        self._input_clock_context = input_clock_context
         ticket = None
         reason = "non-single-tap"
         guard_reason = self._random_great_guard_reason(judgements, device_actual_s)
@@ -352,7 +361,8 @@ class FeedbackTicketStream:
                         float(row["planned_engine_s"]), actual_s, uncertainty, sequence,
                         tuple(int(item["action_token"]) for item in judgements), device_actual_s,
                         execution_engine_s=execution_engine_s,
-                        execution_engine_uncertainty_ms=execution_engine_uncertainty_ms)
+                        execution_engine_uncertainty_ms=execution_engine_uncertainty_ms,
+                        input_clock_context=input_clock_context)
                     reason = "ticket-created"
                 else:
                     reason = "stride-skipped"

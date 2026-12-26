@@ -46,6 +46,7 @@ class NativeLifeFeedback:
         self._simple_direction_new = False
         self._target_direction_onset = None
         self._target_retrying = False
+        self._deferred_simple = None
         self._grade_extractor = detector
         if self._simple and detector is None:
             from .native_judgement_grade import OrdinaryVisualExtractor
@@ -122,6 +123,7 @@ class NativeLifeFeedback:
         return reader() if callable(reader) else None
 
     def _clear_trend(self, reason, *, revoke=True):
+        self._drop_deferred_simple(reason)
         self.votes.clear()
         self._calibration_vote_grade = None
         self.qualified_direction = self.qualified_at = None
@@ -196,6 +198,7 @@ class NativeLifeFeedback:
         stop = getattr(self.backend, '_native_input_stop_requested', None)
         if self.disabled_reason or stop is not None and stop.is_set():
             if self._simple:
+                self._drop_deferred_simple('stopped')
                 self._consume_target()
             return None
         if self._visual_refresh is not None:
@@ -241,6 +244,7 @@ class NativeLifeFeedback:
         if self._terminal_phase_reason is not None:
             return None
         state = self._state()
+        self._drain_deferred_simple(state, now)
         if self._target is not None:
             if (self._simple and self._target_prefetched and self._single_tap_failed_prefetch
                     and self._single_tap_request_s is not None and now - self._single_tap_request_s > .080):
@@ -251,6 +255,8 @@ class NativeLifeFeedback:
             # 最多保留 TTL 加既有 80ms 图龄，截图卡住仍会有界释放目标。
             pending_frame = self._target_prefetched and now - self._target.actual_s <= self.TICKET_TTL_SECONDS + .080
             reason = None if pending_frame else self._target_reason(state, now)
+            if reason == 'published-judgement-may-cover-frame' and self._can_defer_simple(state, now):
+                reason = None
             if reason:
                 self._event(dict(event="ticket-discarded", timestamp=now,
                                  action_token=self._target.action_token, reason=reason))
@@ -318,6 +324,14 @@ class NativeLifeFeedback:
         if state is None:
             return "new-judgement-overwrote-ticket"
         if state.judgement_sequence != target.judgement_sequence:
+            if self._simple and not self._calibration_feedback:
+                # 正式单键只认紧邻后继的真实最早输入，RX和commit.end都不是输入下界。
+                if (target.input_clock_context is None or state.input_clock_context != target.input_clock_context
+                        or not self._successor_input_proven(state, target, now)):
+                    return 'new-judgement-overwrote-ticket'
+                if now - target.actual_s > self.TICKET_TTL_SECONDS:
+                    return 'ticket-expired'
+                return None
             # 回执线程可领先截图消费者多次判定；必须连续证明最早后继也晚于整次截图。
             following = [row for row in state.judgement_history if row[1] > target.judgement_sequence]
             cursor = target.judgement_sequence + 1
@@ -529,6 +543,8 @@ class NativeLifeFeedback:
             # 空白和后续亮色的曝光区间须严格有序，重叠请求不能证明字样消失后重现。
             after_clear = request_s >= self._simple_direction_clear_upper.get(direction, float('-inf'))
             if kind is direction and len(signals) == 1 and (previous is None or expired) and after_clear:
+                if self._deferred_simple is not None and self._deferred_simple[1] is not direction:
+                    self._drop_deferred_simple('direction-reversed')
                 self._simple_direction_new = True
                 self.summary['ordinary_direction_displays'] += 1
                 self._event(dict(event='ordinary-direction-display', timestamp=now,
@@ -563,6 +579,10 @@ class NativeLifeFeedback:
             return "no-target-ticket"
         target = self._target
         reason = self._target_reason(state, self._frame_upper_s)
+        deferred_boundary = (reason == 'published-judgement-may-cover-frame'
+            and self._can_defer_simple(state, self._frame_upper_s))
+        if deferred_boundary:
+            reason = None
         if reason:
             if reason not in self.LOCAL_TARGET_REJECTIONS:
                 self._clear_trend(reason)
@@ -631,6 +651,21 @@ class NativeLifeFeedback:
                 self._retry_simple_target(state, now, 'ordinary-direction-awaiting-refresh')
                 self.summary['ordinary_repeated_direction_displays'] += 1
                 return self._ignore('ordinary-direction-display-not-refreshed')
+        if deferred_boundary:
+            # 只冻结完整的新GREAT和时间边界，不保留图像，也不占住下一键。
+            if kind is not None and self._simple_direction_new and grade == 'GREAT':
+                if self._deferred_simple is None:
+                    self._deferred_simple = (target, kind, self._frame_upper_s, now,
+                        state.input_clock_context, dict(self.frame_evidence))
+                    self.summary['ordinary_deferred_candidates'] += 1
+                    self._event(dict(event='ordinary-deferred-candidate', timestamp=now,
+                        action_token=target.action_token, judgement_sequence=target.judgement_sequence,
+                        direction=kind.value, grade=grade, input_clock_context=state.input_clock_context,
+                        **self.frame_evidence))
+                else:
+                    self.summary['ordinary_deferred_capacity_rejections'] += 1
+                self._consume_target()
+                return self._ignore('ordinary-awaiting-successor-proof')
         retrying = self._target_retrying
         self._consume_target()
         if kind is None:
@@ -668,9 +703,68 @@ class NativeLifeFeedback:
         due = now + self.SAMPLE_INTERVAL_SECONDS
         if due + (now - request_s) >= deadline:
             due = request_s + self.SAMPLE_INTERVAL_SECONDS
+            if self._simple and not self._calibration_feedback and self._single_tap_request_s is not None:
+                due = self._single_tap_request_s + self.SAMPLE_INTERVAL_SECONDS
         self._target_capture_due = max(now, due, self._single_tap_capture_after)
         self._target_prefetched = False
         # 两次 post 用尽后只复用自然到达的新图，归属窗和 TTL 仍由原门禁终止。
+
+    def _can_defer_simple(self, state, upper):
+        return (self._simple and not self._calibration_feedback and self._target is not None
+            and state is not None and state.judgement_sequence == self._target.judgement_sequence
+            and upper - self._target.actual_s <= self.TICKET_TTL_SECONDS)
+
+    @staticmethod
+    def _successor_input_proven(state, target, upper):
+        cursor = target.judgement_sequence + 1
+        for first, last, lower, context in state.input_start_history:
+            if last <= target.judgement_sequence:
+                continue
+            if (first != cursor or lower is None or not math.isfinite(lower) or lower <= upper
+                    or context != target.input_clock_context):
+                return False
+            cursor = last + 1
+        return cursor == state.judgement_sequence + 1
+
+    def _drop_deferred_simple(self, reason):
+        if self._deferred_simple is not None:
+            self._deferred_simple = None
+            self.summary['ordinary_deferred_rejected'] += 1
+            self._ignore('ordinary-deferred:' + reason)
+
+    def _drain_deferred_simple(self, state, now):
+        pending = self._deferred_simple
+        if pending is None:
+            return
+        target, kind, upper, observed, context, evidence = pending
+        if now - target.actual_s > self.TICKET_TTL_SECONDS:
+            self._drop_deferred_simple('expired')
+            return
+        if state is None or state.judgement_sequence <= target.judgement_sequence:
+            return
+        if (context is None or state.input_clock_context != context
+                or not self._successor_input_proven(state, target, upper)):
+            self._drop_deferred_simple('successor-not-proven')
+            return
+        if (not self.scene_valid or self._guard_active or self._terminal_phase_reason is not None
+                or self._phase_effect_unresolved or not self._source_follows_effect(target)
+                or getattr(self.backend, '_random_great_feedback_disabled_reason', None)):
+            self._drop_deferred_simple('context-invalid')
+            return
+        self._deferred_simple = None
+        original, original_upper, original_new = self.frame_evidence, self._frame_upper_s, self._simple_direction_new
+        self.frame_evidence, self._frame_upper_s, self._simple_direction_new = evidence, upper, True
+        before = self.summary['direction_votes']
+        try:
+            self._vote_direction(kind, target, now, observed_s=observed)
+            if self.summary['direction_votes'] > before:
+                self.summary['ordinary_deferred_votes'] += 1
+                self._event(dict(event='ordinary-deferred-vote', timestamp=now,
+                    action_token=target.action_token, direction=kind.value, grade='GREAT',
+                    successor_sequence=state.judgement_sequence,
+                    successor_input_bounds=state.input_start_history, **evidence))
+        finally:
+            self.frame_evidence, self._frame_upper_s, self._simple_direction_new = original, original_upper, original_new
 
     def _vote_direction(self, kind, target, now, *, observed_s=None, refresh_id=None, refresh_context=None):
         if refresh_id is not None and refresh_context is None:

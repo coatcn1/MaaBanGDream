@@ -421,7 +421,8 @@ def execute_ticket(stream, token, at):
         feedback_single_tap=True, feedback_identity_trusted=True)
     stream.publish_receipts([receipt], final_chunk=True)
     stream.observe_commit([receipt], at, 1, 0., device_actual_s=at, execution_engine_s=at,
-        execution_engine_uncertainty_ms=0.)
+        execution_engine_uncertainty_ms=0., input_start_lower_s=at,
+        input_clock_context=('simple', 0., 'probe-midpoint'))
 
 
 def sample_frame(sampler, sequence, request, now, direction=None, *, reused=False):
@@ -890,3 +891,130 @@ def test_retry_never_bypasses_successor_or_phase_boundary(boundary):
         state[0] = replace(state[0], request_sequence=1, state='revoked', event_cursor=1)
     sample_frame(sampler, sampler.last_sequence + 1, 1.07, 1.08, TimingFeedback.SLOW)
     assert sampler.summary['direction_votes'] == 0
+
+
+def deferred_candidate(*, calibration=False, grade='GREAT', context=('simple', 0., 'probe-midpoint')):
+    backend, stream, phase, sampler, requests = fixture(calibration=calibration)
+    sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category=grade))
+    row = dict(action_token=1, planned_engine_s=1., action_kind='tap', command='d', feedback_single_tap=True)
+    stream.publish_receipts([row], final_chunk=True)
+    stream.observe_commit([row], 1., 1, 0., execution_engine_s=1., execution_engine_uncertainty_ms=0.,
+        input_start_lower_s=.999, input_clock_context=context)
+    next_row = dict(row, action_token=2, planned_engine_s=1.087)
+    stream.publish_receipts([next_row], final_chunk=True)
+    sampler.capture_due(1.001)
+    sampler.capture_requested(1.026)
+    sample_frame(sampler, 1, 1.026, 1.038)
+    # 后继发布的40ms保护已经到达，但输入尚未执行。
+    assert sampler.capture_due(1.050) is not None or calibration
+    sample_frame(sampler, 2, 1.051, 1.063, TimingFeedback.FAST)
+    return backend, stream, phase, sampler, requests, next_row
+
+
+def test_short_window_reuses_new_great_and_proves_successor_input_before_vote():
+    _, stream, _, sampler, _, row = deferred_candidate()
+    assert sampler.summary['direction_votes'] == 0
+    assert sampler.summary['ordinary_deferred_candidates'] == 1
+    stream.observe_commit([row], 1.100, 1, 0., execution_engine_s=1.090,
+        execution_engine_uncertainty_ms=0., input_start_lower_s=1.086,
+        input_clock_context=('simple', 0., 'probe-midpoint'))
+    sampler.capture_due(1.101)
+    assert sampler.summary['ordinary_deferred_votes'] == 1
+    assert sampler.votes[0][1] == 1
+    assert sampler._target.action_token == 2
+    sampler.capture_due(1.102)
+    assert sampler.summary['direction_votes'] == 1
+
+
+@pytest.mark.parametrize('problem', ['overlap', 'equal', 'missing', 'context', 'gap', 'expired',
+    'epoch', 'stop', 'scene', 'mixed', 'reverse', 'identity'])
+def test_deferred_great_fails_closed(problem):
+    backend, stream, _, sampler, requests, row = deferred_candidate()
+    if problem == 'epoch':
+        sampler._reset_observation_epoch(1.07, 'test-epoch')
+    elif problem == 'stop':
+        backend._native_input_stop_requested.set()
+    elif problem == 'scene':
+        sampler.observe_scene(1.07, visible=False)
+    elif problem == 'reused':
+        sample_frame(sampler, 3, 1.07, 1.08, reused=True)
+    elif problem == 'mixed':
+        sample_pixels(sampler, 1.07, 1.08, slow=1800, fast=1800)
+    elif problem == 'reverse':
+        sample_frame(sampler, 3, 1.07, 1.08, TimingFeedback.SLOW)
+    elif problem == 'identity':
+        backend._random_great_feedback_disabled_reason = 'test-untrusted'
+    lower = dict(overlap=1.062, equal=1.063, missing=None).get(problem, 1.086)
+    context = ('simple', 1., 'probe-midpoint') if problem == 'context' else ('simple', 0., 'probe-midpoint')
+    stream.observe_commit([row], 1.100, 1, 0., execution_engine_s=1.090,
+        execution_engine_uncertainty_ms=0., input_start_lower_s=lower, input_clock_context=context)
+    if problem == 'gap':
+        stream.observe_commit([dict(row, action_token=3)], 1.11, 1, 0.,
+            input_start_lower_s=1.10, input_clock_context=context)
+        snapshot = stream.snapshot()
+        backend.feedback_observation_snapshot = lambda: replace(snapshot,
+            input_start_history=snapshot.input_start_history[2:])
+    sampler.capture_due(1.201 if problem == 'expired' else 1.101)
+    assert sampler.summary['ordinary_deferred_votes'] == 0
+    assert not requests
+
+
+@pytest.mark.parametrize('calibration,grade', [(True, 'GREAT'), (False, 'unknown'), (False, 'PERFECT')])
+def test_deferred_sampling_requires_formal_complete_great(calibration, grade):
+    _, _, _, sampler, _, _ = deferred_candidate(calibration=calibration, grade=grade)
+    assert sampler.summary['ordinary_deferred_candidates'] == 0
+
+
+def test_short_window_second_post_is_timed_from_first_post():
+    _, stream, _, sampler, _ = fixture()
+    execute_ticket(stream, 1, 1.)
+    snapshot = stream.snapshot()
+    sampler.backend.feedback_observation_snapshot = lambda: replace(snapshot, next_judgement_lower_s=1.047)
+    sampler.capture_due(1.001)
+    sampler.capture_requested(1.026)
+    sample_frame(sampler, 1, 1.030, 1.042)
+    assert sampler.summary['ordinary_capture_posts'] == 1
+    # 首图request已比post晚4ms，仍按首次post+30ms安排，且不能透支post预算。
+    assert sampler.capture_due(1.050) == pytest.approx(1.056)
+    sampler.capture_requested(1.056)
+    sample_frame(sampler, 2, 1.056, 1.068)
+    assert sampler.summary['ordinary_capture_posts'] == 2
+    assert not sampler.capture_request_due(1.080)
+
+
+def test_reused_poll_does_not_invalidate_frozen_great():
+    _, stream, _, sampler, _, row = deferred_candidate()
+    sample_frame(sampler, 2, 1.051, 1.070, reused=True)
+    stream.observe_commit([row], 1.100, 1, 0., input_start_lower_s=1.086,
+        input_clock_context=('simple', 0., 'probe-midpoint'))
+    sampler.capture_due(1.101)
+    assert sampler.summary['ordinary_deferred_votes'] == 1
+
+
+@pytest.mark.parametrize('lower', [None, 1.04, 1.06])
+def test_receipt_before_frame_processing_cannot_use_late_rx_as_input_lower(lower):
+    _, stream, _, sampler, _ = fixture()
+    execute_ticket(stream, 1, 1.)
+    sampler.capture_due(1.001)
+    sampler.capture_requested(1.026)
+    row = dict(action_token=2, planned_engine_s=1.08, action_kind='tap', command='d', feedback_single_tap=True)
+    stream.observe_commit([row], 1.12, 1, 0., execution_engine_s=1.10,
+        execution_engine_uncertainty_ms=0., input_start_lower_s=lower,
+        input_clock_context=('simple', 0., 'probe-midpoint'))
+    assert sampler.fresh(dict(sequence=1, request_s=1.03, first_done_observed_s=1.06, reused=False), 1.10)
+    sampler.observe_frame(_feedback_image(TimingFeedback.SLOW), 1.10)
+    assert sampler.summary['direction_votes'] == 0
+
+
+@pytest.mark.skipif(not native_engine.available(), reason='Native 未构建')
+@pytest.mark.parametrize('random_enabled', [False, True])
+def test_native_continuous_input_start_reaches_ticket_without_optional_observer(tmp_path, monkeypatch, random_enabled):
+    from test_native_realtime_engine import _clock_causality_backend
+    from agent.realtime.native_observation_clock import JLOG_DEVICE_UNCERTAINTY_S
+    backend, feed, _ = _clock_causality_backend(tmp_path, monkeypatch)
+    backend._simple_single_tap_feedback = True
+    backend._random_great_feedback_enabled = random_enabled
+    feed(1, 1000.)
+    snapshot = backend.feedback_observation_snapshot()
+    assert snapshot.input_start_history[0][2] == pytest.approx(10.1005 - .0005 - JLOG_DEVICE_UNCERTAINTY_S)
+    assert snapshot.input_clock_context == (backend._run_id, 9., 'probe-midpoint')

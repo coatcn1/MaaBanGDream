@@ -2008,11 +2008,36 @@ class NativeMinitouchBackend:
                     try:
                         # RX 是真实执行后的宿主上界，只作渲染等待起点，不用于估算相位。
                         simple = getattr(self, '_simple_single_tap_feedback', False)
+                        input_lower = None
+                        if (simple and timing_trusted and input_transaction is not None
+                                and (input_transaction[2:] == self._input_observation_context())
+                                and (input_transaction[2] is not None or (
+                                    getattr(self, '_observation_pinned_identity', None) is None
+                                    and getattr(self, '_observation_clock', None) is None
+                                    and not getattr(self, '_native_clock_trial', False)))
+                                and getattr(self, '_feedback_committed_mapping', None) == (
+                                    self._run_id, self._device_clock_offset_s, self._clock_basis,
+                                    self._clock_uncertainty_ms)
+                                and self._clock_basis == 'probe-midpoint'
+                                and self._device_clock_offset_s is not None
+                                and math.isfinite(self._device_clock_offset_s)
+                                and self._clock_uncertainty_ms is not None
+                                and math.isfinite(self._clock_uncertainty_ms)
+                                and 0 <= self._clock_uncertainty_ms <= 1
+                                and math.isfinite(input_transaction[0])
+                                and input_transaction[0] <= start_ms / 1000 <= device_commit_s
+                                and 0 < input_transaction[1] < self._observed_commands):
+                            # 使用事务最早d/m/u，而非commit完成或RX；向外包含jlog量化误差。
+                            input_lower = math.nextafter(input_transaction[0] + self._device_clock_offset_s
+                                - self._clock_uncertainty_ms / 1000 - JLOG_DEVICE_UNCERTAINTY_S, -math.inf)
                         tickets.observe_commit(expected.receipts, float(received_s) if simple else actual_s, expected.chunk_sequence,
                             0.0 if simple else self._clock_uncertainty_ms if self._clock_basis == "probe-midpoint" else None,
                             device_actual_s=device_commit_s, execution_engine_s=actual_s if simple else None,
                             execution_engine_uncertainty_ms=(self._clock_uncertainty_ms
-                                if simple and self._clock_basis == "probe-midpoint" else None))
+                                if simple and self._clock_basis == "probe-midpoint" else None),
+                            input_start_lower_s=input_lower,
+                            input_clock_context=(self._run_id, self._device_clock_offset_s,
+                                self._clock_basis) if input_lower is not None else None)
                     except Exception as exc:
                         self._disable_feedback_tickets("observe-commit", exc)
             try:
@@ -4618,16 +4643,26 @@ class NativeMinitouchBackend:
         transaction = getattr(self, '_observed_touch_transaction', None)
         if kind in {'d', 'm', 'u'}:
             if transaction is None:
+                self._feedback_transaction_mapping = (self._run_id, self._device_clock_offset_s,
+                    self._clock_basis, self._clock_uncertainty_ms)
                 key, provenance = self._input_observation_context()
                 if (key, provenance) != publication_context:
                     key = provenance = None
                 self._observed_touch_transaction = (start_s, self._observed_commands, key, provenance)
-            elif transaction[2:] != publication_context:
-                self._observed_touch_transaction = transaction[:2] + (None, None)
+            else:
+                if getattr(self, '_feedback_transaction_mapping', None) != (
+                        self._run_id, self._device_clock_offset_s, self._clock_basis, self._clock_uncertainty_ms):
+                    self._feedback_transaction_mapping = None
+                if transaction[2:] != publication_context:
+                    self._observed_touch_transaction = transaction[:2] + (None, None)
             return None
         self._observed_touch_transaction = None
+        self._feedback_committed_mapping = None
         if kind == 'c':
             if transaction is not None and transaction[0] <= start_s <= end_s:
+                mapping = (self._run_id, self._device_clock_offset_s, self._clock_basis, self._clock_uncertainty_ms)
+                if getattr(self, '_feedback_transaction_mapping', None) == mapping:
+                    self._feedback_committed_mapping = mapping
                 key, provenance = self._input_observation_context()
                 if (transaction[2] is None or (transaction[2], transaction[3]) != (key, provenance)
                         or transaction[2:] != publication_context):
