@@ -36,10 +36,13 @@ try:
 except ImportError:
     from device_runtime_guard import NativeRunDeviceClaim, native_clock_trial_enabled, probe_native_boot_identity
 from .runtime_flags import (
+    visual_joint_enabled,
+    visual_severe_enabled,
     native_timing_compensation_enabled,
     native_wait_jitter_trial_enabled,
     native_start_shape_trial_enabled,
 )
+from .native_visual_evidence import VisualEvidence
 
 
 TOUCH_Y = 590.0
@@ -3565,9 +3568,11 @@ class NativeMinitouchBackend:
 
     def request_future_phase(self, delta_ms: float, observed_s: float, *, owner: str = "feedback",
                              expected_owner_totals=None, visual_qualification=None,
-                             expected_observation_context=None, ordinary_action_tokens=None) -> bool:
+                             expected_observation_context=None, ordinary_action_tokens=None,
+                             joint_visual_evidence=None, joint_vote_times=None, severe_recovery=False) -> bool:
         """非阻塞单槽请求，不等待 owner，也不触碰 C++ 会话。"""
         self._phase_request_rejection_reason = None
+        joint_request = severe_recovery is not False or joint_visual_evidence is not None or joint_vote_times is not None
         stop = getattr(self, '_native_input_stop_requested', None)
         if stop is not None and stop.is_set():
             self._phase_request_rejection_reason = "stopped"
@@ -3582,6 +3587,26 @@ class NativeMinitouchBackend:
             self._phase_request_rejection_reason = "owner-lock-busy"
             return False
         try:
+            severe_step = 0
+            if severe_recovery is not False:
+                count = getattr(self, '_severe_attempt_count', 0)
+                if (severe_recovery is not True or not visual_joint_enabled() or not visual_severe_enabled()
+                        or count >= 2 or count == 0 and getattr(self, '_joint_phase_attempted', False)):
+                    self._phase_request_rejection_reason = 'severe-disabled-or-attempts-exhausted'
+                    return False
+                severe_step = count + 1
+                self._severe_attempt_count = severe_step
+                self._joint_phase_attempted = True
+                # 失败也消耗本次票，不能绕回普通三票或再次使用同一凭据。
+                consumed = set(getattr(self, '_joint_consumed_tokens', ()))
+                if type(ordinary_action_tokens) is tuple:
+                    consumed.update(token for token in ordinary_action_tokens if type(token) is int and token > 0)
+                self._joint_consumed_tokens = tuple(sorted(consumed))
+            elif joint_request:
+                if not visual_joint_enabled() or getattr(self, '_joint_phase_attempted', False):
+                    self._phase_request_rejection_reason = 'joint-disabled-or-already-attempted'
+                    return False
+                self._joint_phase_attempted = True
             if getattr(self, '_clock_mapping_failure', None) is not None:
                 self._phase_request_rejection_reason = 'clock-mapping-invalid'
                 return False
@@ -3609,9 +3634,18 @@ class NativeMinitouchBackend:
             # 普通单键只接受三张实际执行票；大步仍经过同一 owner、触点及未来切片门。
             allowed_steps = {-15.0, 15.0}
             simple_request = ordinary_action_tokens is not None
+            if severe_step and not self._severe_phase_qualified(delta_ms, observed_s,
+                    ordinary_action_tokens, joint_vote_times, joint_visual_evidence, owner, severe_step):
+                self._phase_request_rejection_reason = 'severe-evidence-or-vote-untrusted'
+                return False
+            if joint_request and not severe_step and not self._joint_phase_qualified(delta_ms, observed_s,
+                    ordinary_action_tokens, joint_vote_times, joint_visual_evidence, owner):
+                self._phase_request_rejection_reason = 'joint-evidence-or-votes-untrusted'
+                return False
             if simple_request:
                 if (owner != 'feedback' or not getattr(self, '_simple_single_tap_feedback', False)
-                        or len(ordinary_action_tokens) != 3 or len(set(ordinary_action_tokens)) != 3):
+                        or len(ordinary_action_tokens) != (1 if severe_step else 2 if joint_request else 3)
+                        or len(set(ordinary_action_tokens)) != len(ordinary_action_tokens)):
                     self._phase_request_rejection_reason = 'ordinary-single-tap-identity-untrusted'
                     return False
                 tickets = getattr(self, '_feedback_tickets', None)
@@ -3620,12 +3654,30 @@ class NativeMinitouchBackend:
                 if not set(ordinary_action_tokens) <= issued:
                     self._phase_request_rejection_reason = 'ordinary-single-tap-not-executed'
                     return False
+                if not joint_request and getattr(self, '_severe_attempt_count', 0) and any(
+                        token in getattr(self, '_joint_consumed_tokens', ()) for token in ordinary_action_tokens):
+                    self._phase_request_rejection_reason = 'severe-vote-already-consumed'
+                    return False
+                if not joint_request and getattr(self, '_joint_phase_applied', False):
+                    effect = self.phase_effect_snapshot()
+                    first_token = getattr(effect, 'first_affected_action_token', None)
+                    if (delta_ms not in {-30., 30.} or first_token is None
+                            or any(token < first_token or token in getattr(self, '_joint_consumed_tokens', ())
+                                for token in ordinary_action_tokens)
+                            or not set(ordinary_action_tokens) <= self._observed_action_tokens):
+                        self._phase_request_rejection_reason = 'joint-followup-requires-new-three-votes'
+                        return False
                 capability = getattr(self._session, 'supports_post_random_display_large_step', None)
-                if not callable(capability) or capability() is not True:
+                if (not joint_request or severe_step) and (not callable(capability) or capability() is not True):
                     self._phase_request_rejection_reason = 'ordinary-single-tap-large-step-unavailable'
                     return False
                 initial_step = getattr(self, '_life_feedback_initial_step_ms', DEFAULT_FEEDBACK_INITIAL_STEP_MS)
-                if getattr(self, "_calibration_feedback", False):
+                if severe_step:
+                    expected = 45. if severe_step == 1 else 30.
+                    allowed_steps = {-expected, expected}
+                elif joint_request:
+                    allowed_steps = {-15., 15.}
+                elif getattr(self, "_calibration_feedback", False):
                     # 小步仅对本轮排练开放，发送端用最新应用回执独立核对方向和幅度。
                     expected = calibration_step_ms(initial_step, self.phase_effect_snapshot(), delta_ms > 0)
                     allowed_steps = {expected, -expected}
@@ -3668,6 +3720,10 @@ class NativeMinitouchBackend:
                     return False
                 self._phase_slot_visual_qualification = visual_qualification
             self._phase_sequence += 1
+            self._phase_slot_joint = (joint_visual_evidence, joint_vote_times, self._phase_sequence) if joint_request else None
+            self._phase_slot_severe = (severe_step, self.phase_owner_cumulative('feedback')) if severe_step else None
+            if joint_request and not severe_step:
+                self._joint_consumed_tokens = tuple(ordinary_action_tokens)
             self._phase_slot = (self._run_id, self._phase_sequence, observed_s,
                                 delta_ms, observed_s + 2.0)
             self._publish_phase_status(NativePhaseStatus(
@@ -3676,11 +3732,143 @@ class NativeMinitouchBackend:
                 owner=owner,
                 owner_cumulative_phase_ms=self.phase_owner_cumulative(owner),
                 cumulative_phase_ms=self.phase_status_snapshot().cumulative_phase_ms,
-                feedback_source='ordinary-single-tap' if simple_request else None,
+                feedback_source='severe-one-vote-visual' if severe_step else 'joint-two-vote-visual' if joint_request else 'ordinary-single-tap' if simple_request else None,
             ), "requested")
+            if joint_request:
+                self._phase_events[-1].update(joint_action_tokens=tuple(ordinary_action_tokens),
+                    joint_vote_times_s=joint_vote_times, visual_end_s=joint_visual_evidence.end_s,
+                    visual_lag_ms=joint_visual_evidence.lag_ms, visual_bounds_ms=joint_visual_evidence.bounds_ms,
+                    visual_frame_sequences=joint_visual_evidence.frame_sequences, visual_epoch=joint_visual_evidence.epoch)
+                if severe_step:
+                    self._phase_events[-1].update(severe_step=severe_step)
+                    self._severe_used_frames = joint_visual_evidence.frame_sequences
             return True
         finally:
             self._phase_lock.release()
+
+    def _joint_phase_qualified(self, delta, observed, tokens, times, evidence, owner):
+        """联合小步独立核票；普通请求仍只能沿原三票大步资格进入。"""
+        try:
+            now = self._clock()
+            if (owner != 'feedback' or not getattr(self, '_simple_single_tap_feedback', False)
+                    or getattr(self, '_calibration_feedback', False) or delta not in {-15., 15.}
+                    or self.phase_effect_snapshot() is not None or self.phase_effect_history_snapshot()
+                    or self.phase_effect_history_snapshot() is None
+                    or any(self.phase_owner_cumulative(value) != 0 for value in ('feedback', 'game-clock'))
+                    or getattr(self, '_random_great_feedback_disabled_reason', None)
+                    or getattr(self, '_random_great_judgement_suppressed', False)
+                    or not isinstance(evidence, VisualEvidence)
+                    or type(tokens) is not tuple or len(tokens) != 2
+                    or any(type(token) is not int or token <= 0 for token in tokens) or not tokens[0] < tokens[1]
+                    or type(times) is not tuple or len(times) != 2
+                    or any(type(value) not in {int, float} or not math.isfinite(value) for value in times)
+                    or not times[0] < times[1] <= observed <= now or now - times[0] > 10.
+                    or now - observed > .080):
+                return False
+            if evidence.end_s > times[1]:
+                return False
+            issued = {token: row['actual_s'] for row in getattr(self._feedback_tickets, 'events', ())
+                if row.get('event') == 'ticket-created' for token in row.get('action_tokens', ())}
+            if (not set(tokens) <= getattr(self, '_observed_action_tokens', set())
+                    or any(token not in issued or not 0 <= stamp - issued[token] <= .280
+                        for token, stamp in zip(tokens, times))):
+                return False
+            return evidence.supports(run_id=self._run_id, direction='fast' if delta > 0 else 'slow',
+                now=now, first_vote_s=times[0]) is True
+        except Exception:
+            return False
+
+    def _severe_phase_qualified(self, delta, observed, tokens, times, evidence, owner, step):
+        """严重恢复只扩展已签发票的观察等待，不扩展签发、执行及后继切片资格。"""
+        try:
+            now = self._clock()
+            if (owner != 'feedback' or not getattr(self, '_simple_single_tap_feedback', False)
+                    or getattr(self, '_calibration_feedback', False)
+                    or getattr(self, '_random_great_feedback_disabled_reason', None)
+                    or getattr(self, '_random_great_judgement_suppressed', False)
+                    or not isinstance(evidence, VisualEvidence) or type(tokens) is not tuple or len(tokens) != 1
+                    or type(tokens[0]) is not int or tokens[0] <= 0 or type(times) is not tuple or len(times) != 1
+                    or type(times[0]) not in {int, float} or not math.isfinite(times[0])
+                    or type(observed) not in {int, float} or not math.isfinite(observed)
+                    or not 0 <= times[0] <= observed <= now or now - times[0] > 10.
+                    or now - observed > .080 or tokens[0] not in getattr(self, '_observed_action_tokens', set())):
+                return False
+            issued = {token: row['actual_s'] for row in getattr(self._feedback_tickets, 'events', ())
+                if row.get('event') == 'ticket-created' for token in row.get('action_tokens', ())}
+            if tokens[0] not in issued or not 0 <= times[0] - issued[tokens[0]] <= .280:
+                return False
+            sign = 1 if delta > 0 else -1
+            effect_s, cumulative = None, 0.
+            effect = self.phase_effect_snapshot()
+            if step == 1:
+                if (delta != sign * 45. or self._phase_sequence != 0 or effect is not None
+                        or self.phase_effect_history_snapshot() != ()
+                        or any(self.phase_owner_cumulative(value) != 0 for value in ('feedback', 'game-clock'))):
+                    return False
+            elif step == 2:
+                if (delta != sign * 30. or not getattr(self, '_severe_first_applied', False)
+                        or getattr(self, '_severe_direction', None) != sign or effect is None
+                        or effect.run_id != self._run_id or effect.owner != 'feedback'
+                        or effect.feedback_source != 'severe-one-vote-visual'
+                        or effect.request_sequence != getattr(self, '_severe_first_sequence', None)
+                        or self.phase_status_snapshot().request_sequence != effect.request_sequence
+                        or self.phase_status_snapshot().state != 'applied' or effect.delta_ms != sign * 45.
+                        or self.phase_owner_cumulative('feedback') != sign * 45.
+                        or self.phase_owner_cumulative('game-clock') != 0 or effect.cumulative_phase_ms != sign * 45.
+                        or effect.first_adjusted_due_s is None or effect.first_affected_action_token is None
+                        or effect.first_affected_chunk_sequence is None
+                        or tokens[0] <= getattr(self, '_severe_first_token', 0)
+                        or evidence.epoch != getattr(self, '_severe_visual_epoch', None)
+                        or evidence.frame_sequences[0] <= getattr(self, '_severe_used_frames', (0,))[-1]):
+                    return False
+                # 复用现有执行事实；证据已被环形历史挤掉时保守拒绝，不另建长期票池。
+                source = next((row for row in getattr(self, '_feedback_input_history', ())
+                    if row.action_token == tokens[0]), None)
+                if (source is None or source.run_id != self._run_id
+                        or not math.isfinite(source.planned_s) or not math.isfinite(source.actual_s)
+                        or source.chunk_sequence < effect.first_affected_chunk_sequence
+                        or source.action_token < effect.first_affected_action_token
+                        or source.planned_s < effect.first_adjusted_due_s
+                        or source.clock_uncertainty_ms is None or not math.isfinite(source.clock_uncertainty_ms)
+                        or not 0 <= source.clock_uncertainty_ms <= 1
+                        or source.actual_s - source.clock_uncertainty_ms / 1000 < effect.first_adjusted_due_s):
+                    return False
+                effect_s, cumulative = effect.first_adjusted_due_s, sign * 45.
+                if times[0] < effect_s:
+                    return False
+            else:
+                return False
+            return evidence.supports_severe(run_id=self._run_id, direction='fast' if sign > 0 else 'slow',
+                now=now, first_vote_s=times[0], cumulative_ms=cumulative, effect_s=effect_s) is True
+        except Exception:
+            return False
+
+    def _severe_pending_qualified(self, proof, joint, sequence, delta, now):
+        try:
+            if (not visual_joint_enabled() or not visual_severe_enabled() or joint is None
+                    or joint[2] != sequence or not isinstance(joint[0], VisualEvidence)):
+                return False
+            step, cumulative = proof
+            effect_s = None
+            if step == 1:
+                if (cumulative != 0 or self.phase_effect_snapshot() is not None
+                        or any(self.phase_owner_cumulative(owner) != 0 for owner in ('feedback', 'game-clock'))):
+                    return False
+            elif step == 2:
+                effect = self.phase_effect_snapshot()
+                if (effect is None or effect.request_sequence != getattr(self, '_severe_first_sequence', None)
+                        or effect.run_id != self._run_id or effect.feedback_source != 'severe-one-vote-visual'
+                        or effect.delta_ms != cumulative or effect.first_adjusted_due_s is None
+                        or self.phase_owner_cumulative('feedback') != cumulative
+                        or self.phase_owner_cumulative('game-clock') != 0):
+                    return False
+                effect_s = effect.first_adjusted_due_s
+            else:
+                return False
+            return joint[0].supports_severe(run_id=self._run_id, direction='fast' if delta > 0 else 'slow',
+                now=now, first_vote_s=joint[1][0], cumulative_ms=cumulative, effect_s=effect_s) is True
+        except Exception:
+            return False
 
     def _pending_phase_publish_cap(self) -> float | None:
         if not getattr(self, '_native_clock_trial', False):
@@ -3710,6 +3898,8 @@ class NativeMinitouchBackend:
             observation_state = self._phase_observation_qualification(now) if getattr(
                 self, '_native_clock_trial', False) else 'ready'
             reason = None
+            joint = getattr(self, '_phase_slot_joint', None)
+            severe = getattr(self, '_phase_slot_severe', None)
             if self._phase_closed or self._session_state != "running":
                 reason = "stopped"
             elif getattr(self, '_clock_mapping_failure', None) is not None:
@@ -3727,6 +3917,12 @@ class NativeMinitouchBackend:
                 reason = 'phase-effect-changed'
             elif now > expiry_s or now < observed_s:
                 reason = "expired"
+            elif severe is not None and not self._severe_pending_qualified(severe, joint, sequence, delta_ms, now):
+                reason = 'severe-visual-evidence-expired-or-changed'
+            elif severe is None and joint is not None and (joint[2] != sequence or not visual_joint_enabled() or not isinstance(joint[0], VisualEvidence)
+                    or not joint[0].supports(run_id=self._run_id, direction='fast' if delta_ms > 0 else 'slow',
+                        now=now, first_vote_s=joint[1][0])):
+                reason = 'joint-visual-evidence-expired'
             elif observation_state == 'quality-pending':
                 self._publish_phase_status(replace(self.phase_status_snapshot(), state='waiting-execution-receipts'),
                                            'waiting-observation-clock', applied_s=now)
@@ -3800,8 +3996,9 @@ class NativeMinitouchBackend:
 
                     if self._phase_slot is None:
                         return
-                    if (self.phase_status_snapshot().feedback_source == 'ordinary-single-tap'
-                            and abs(delta_ms) in {30., getattr(
+                    source = self.phase_status_snapshot().feedback_source
+                    if (source == 'severe-one-vote-visual' and abs(delta_ms) in {30., 45.}
+                            or source == 'ordinary-single-tap' and abs(delta_ms) in {30., getattr(
                                 self, '_life_feedback_initial_step_ms', DEFAULT_FEEDBACK_INITIAL_STEP_MS)}):
                         reason = str(self._session.apply_future_phase(delta_ms, contact_available_s, post_random_display_large_step=True))
                     else:
@@ -3814,6 +4011,8 @@ class NativeMinitouchBackend:
                                                    "waiting-gap", applied_s=now)
                         return
             self._phase_slot = None
+            self._phase_slot_joint = None
+            self._phase_slot_severe = None
             event = {"event": reason, "sequence": sequence,
                                        "applied_s": now, "delta_ms": delta_ms,
                                        "cumulative_phase_ms": float(getattr(
@@ -3821,6 +4020,14 @@ class NativeMinitouchBackend:
             state = reason if reason in {"applied", "expired", "stopped"} else "rejected"
             owner = self.phase_status_snapshot().owner
             if reason == "applied":
+                if joint is not None:
+                    self._joint_phase_applied = True
+                if severe is not None and severe[0] == 1:
+                    self._severe_first_applied = True
+                    self._severe_first_sequence = sequence
+                    self._severe_direction = 1 if delta_ms > 0 else -1
+                    self._severe_first_token = self._joint_consumed_tokens[-1]
+                    self._severe_visual_epoch = joint[0].epoch
                 if not hasattr(self, "_phase_owner_totals"):
                     self._phase_owner_totals = {}
                 self._phase_owner_totals[owner] = self.phase_owner_cumulative(owner) + delta_ms
@@ -3872,15 +4079,22 @@ class NativeMinitouchBackend:
             request = status.run_id, owner, status.request_sequence
             self._phase_invalidated_requests = (*getattr(self, '_phase_invalidated_requests', ()), request)[-64:]
         else:
-            self._phase_invalidated_sequence = self._phase_sequence
+            self._phase_invalidated_sequence = max(getattr(self, '_phase_invalidated_sequence', 0),
+                status.request_sequence if expected_sequence is not None else self._phase_sequence)
         if not self._phase_lock.acquire(False):
             return
         try:
             latest = self.phase_status_snapshot()
-            if (self._phase_slot is not None and (not getattr(self, '_native_clock_trial', False)
+            if (self._phase_slot is not None
+                    and (expected_sequence is None or (latest.request_sequence == expected_sequence
+                        and latest.owner == owner and latest.run_id == status.run_id
+                        and self._phase_slot[1] == expected_sequence))
+                    and (not getattr(self, '_native_clock_trial', False)
                     or (latest.run_id, latest.owner, latest.request_sequence) ==
                        (status.run_id, owner, status.request_sequence))):
                 self._phase_slot = None
+                self._phase_slot_joint = None
+                self._phase_slot_severe = None
                 self._publish_phase_status(replace(self.phase_status_snapshot(), state="revoked", terminal_reason=reason),
                                            "revoked", reason=reason)
         finally:
@@ -3925,6 +4139,8 @@ class NativeMinitouchBackend:
             with self._phase_lock:
                 self._phase_closed = True
                 self._phase_slot = None
+                self._phase_slot_joint = None
+                self._phase_slot_severe = None
                 self._publish_phase_status(replace(self.phase_status_snapshot(), state="stopped", terminal_reason="stopped"),
                                            "stopped")
         stop_started = time.monotonic()

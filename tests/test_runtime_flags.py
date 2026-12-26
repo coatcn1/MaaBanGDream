@@ -24,12 +24,51 @@ from agent.realtime.runtime_flags import (
 
 @pytest.fixture(autouse=True)
 def isolated_runtime_store(monkeypatch, tmp_path):
+    monkeypatch.setattr(runtime_flags, "_visual_observe_only", False)
+    monkeypatch.setattr(runtime_flags, "_visual_joint", False)
+    monkeypatch.setattr(runtime_flags, "_visual_severe", False)
     monkeypatch.setattr(runtime_flags, "_native_timing_trial_enabled", runtime_flags._native_timing_trial_enabled)
     monkeypatch.setattr(chart_repository, "_regional_level_drift_trial_configured", None)
     monkeypatch.delenv(chart_repository.REGIONAL_LEVEL_DRIFT_TRIAL_ENV, raising=False)
     store = RealtimeProfileStore(tmp_path)
     monkeypatch.setattr(runtime_flags, "RealtimeProfileStore", lambda root: store)
     return store
+
+
+@pytest.mark.parametrize("args,expected", [
+    ([], False), (["--visual-joint-feedback"], True),
+    (["--visual-joint-feedback", "--visual-observe-only"], False),
+])
+def test_joint_requires_explicit_opt_in_and_observation_wins(args, expected):
+    assert configure_agent_runtime_flags(args)["visual_joint"] is expected
+    assert runtime_flags.visual_joint_enabled() is expected
+    configure_agent_runtime_flags([])
+    assert not runtime_flags.visual_joint_enabled()
+
+
+@pytest.mark.parametrize("args,expected", [
+    ([], False), (["--visual-severe-recovery"], False), (["--visual-joint-feedback"], False),
+    (["--visual-joint-feedback", "--visual-severe-recovery"], True),
+    (["--visual-joint-feedback", "--visual-severe-recovery", "--visual-observe-only"], False),
+])
+def test_severe_requires_both_development_flags(args, expected):
+    assert configure_agent_runtime_flags(args)["visual_severe"] is expected
+    assert runtime_flags.visual_severe_enabled() is expected
+    configure_agent_runtime_flags([])
+    assert not runtime_flags.visual_severe_enabled()
+
+
+def test_visual_observation_is_process_local_and_independent_of_timing(monkeypatch):
+    monkeypatch.setenv("MAABANGDREAM_VISUAL_OBSERVE_ONLY", "1")
+    assert configure_agent_runtime_flags([])["visual_observe_only"] is False
+    flags = configure_agent_runtime_flags(
+        ["--visual-observe-only", DISABLE_NATIVE_TIMING_COMPENSATION_ARG]
+    )
+    assert flags["visual_observe_only"] is True
+    assert runtime_flags.visual_observe_only_enabled()
+    assert not native_timing_compensation_enabled()
+    configure_agent_runtime_flags([])
+    assert not runtime_flags.visual_observe_only_enabled()
 
 
 def test_native_timing_trial_can_be_enabled_by_agent_argument(monkeypatch):

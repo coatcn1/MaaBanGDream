@@ -1018,3 +1018,267 @@ def test_native_continuous_input_start_reaches_ticket_without_optional_observer(
     snapshot = backend.feedback_observation_snapshot()
     assert snapshot.input_start_history[0][2] == pytest.approx(10.1005 - .0005 - JLOG_DEVICE_UNCERTAINTY_S)
     assert snapshot.input_clock_context == (backend._run_id, 9., 'probe-midpoint')
+
+
+def grace_sampler(*, calibration=False, applied=False, simple=True, second=8.):
+    backend, _, _, sampler, requests = fixture(calibration=calibration)
+    sampler.refresh_phase_status(0.)
+    sampler._single_tap_first_effect = applied
+    sampler._simple = simple
+    sampler.votes.extend([(TimingFeedback.FAST, 1, 0.), (TimingFeedback.FAST, 2, second)])
+    sampler._simple_direction_new = True
+    return backend, sampler, requests
+
+
+@pytest.mark.parametrize('times', [(36.992, 45.774, 48.975), (99.972, 107.842, 110.359)])
+def test_initial_grace_preserves_two_real_independent_fast_votes(times):
+    _, stream, _, sampler, requests = fixture()
+    previous = times[0] - .1
+    for token, at in enumerate(times, 1):
+        cursor = previous + .25
+        while cursor < at - .03:
+            sample_frame(sampler, sampler.last_sequence + 1, cursor, cursor + .01)
+            sampler.capture_due(cursor + .01)
+            cursor += .25
+        observe(stream, sampler, token, at, TimingFeedback.FAST, refreshed=True)
+        previous = at + .055
+    assert len(requests) == 1
+    assert requests[0][2]['ordinary_action_tokens'] == (1, 2, 3)
+    assert sampler.summary['ordinary_initial_grace_requests'] == 1
+    assert sampler.summary['ordinary_initial_grace_accepted_requests'] == 1
+    event = next(row for row in sampler.events if row['event'] == 'phase-request')
+    assert event['initial_vote_grace_used']
+    assert event['vote_span_seconds'] == pytest.approx(times[2] - times[0])
+
+
+@pytest.mark.parametrize('now,second,expected', [(10., 8., 1), (10.000001, 8., 1),
+    (12., 8., 1), (12.000001, 8., 0), (10.1, 6.1, 1), (10.100001, 6.1, 0)])
+def test_initial_grace_exact_window_and_second_vote_age(now, second, expected):
+    _, sampler, requests = grace_sampler(second=second)
+    sampler._vote_direction(TimingFeedback.FAST, SimpleNamespace(action_token=3), now)
+    assert len(requests) == expected
+    assert sampler.summary['ordinary_initial_grace_requests'] == (expected if now > 10. else 0)
+
+
+@pytest.mark.parametrize('problem', ['single', 'calibration', 'applied', 'other-model', 'duplicate', 'opposite'])
+def test_initial_grace_does_not_expand_other_vote_qualification(problem):
+    _, sampler, requests = grace_sampler(calibration=problem == 'calibration',
+        applied=problem == 'applied', simple=problem != 'other-model')
+    if problem == 'single':
+        sampler.votes.pop()
+    elif problem == 'duplicate':
+        sampler.votes[1] = (TimingFeedback.FAST, 1, 8.)
+    elif problem == 'opposite':
+        sampler.votes[1] = (TimingFeedback.SLOW, 2, 8.)
+    sampler._expire_votes(10.1)
+    assert all(vote[2] != 0. for vote in sampler.votes)
+    assert sampler.summary['ordinary_initial_grace_windows'] == 0
+    assert not requests
+
+
+def test_initial_grace_repeated_poll_and_delayed_confirmation_cannot_extend_deadline():
+    _, sampler, requests = grace_sampler()
+    for at in (10.01, 10.5, 11., 11.9, 12.):
+        sampler._expire_votes(at)
+    assert sampler.summary['ordinary_initial_grace_windows'] == 1
+    assert sampler._initial_vote_grace_deadline == 12.
+    sampler._vote_direction(TimingFeedback.FAST, SimpleNamespace(action_token=3), 12.0001, observed_s=11.99)
+    assert not requests
+    assert [vote[1] for vote in sampler.votes] == [2, 3]
+
+
+@pytest.mark.parametrize('boundary', ['opposite', 'mixed', 'stop', 'phase'])
+def test_initial_grace_trend_cannot_survive_conflicting_or_terminal_boundary(boundary):
+    backend, sampler, requests = grace_sampler()
+    sampler._expire_votes(10.1)
+    if boundary == 'opposite':
+        sampler._vote_direction(TimingFeedback.SLOW, SimpleNamespace(action_token=3), 10.2)
+    elif boundary == 'mixed':
+        sample_pixels(sampler, 10.2, 10.21, slow=1800, fast=1800)
+    elif boundary == 'stop':
+        backend._native_input_stop_requested.set()
+        sampler.capture_due(10.2)
+    else:
+        sampler._reset_observation_epoch(10.2, 'test-phase-change')
+    assert sampler._initial_vote_grace_pair is None
+    assert all(vote[1] not in {1, 2} for vote in sampler.votes)
+    assert not requests
+
+
+def test_initial_grace_submission_is_counted_once_and_not_reissued_by_poll():
+    _, sampler, requests = grace_sampler()
+    sampler._vote_direction(TimingFeedback.FAST, SimpleNamespace(action_token=3), 11.9)
+    for at in (11.91, 11.95, 12., 12.1):
+        sampler.capture_due(at)
+    assert len(requests) == 1
+    assert sampler.summary['ordinary_initial_grace_requests'] == 1
+
+
+def dense_sample(stream, sampler, token, at, pixels, *, lower=None, direction=TimingFeedback.FAST):
+    execute_ticket(stream, token, at)
+    if lower is not None:
+        snapshot = stream.snapshot()
+        history = (*snapshot.input_start_history[:-1], (*snapshot.input_start_history[-1][:2], lower,
+            snapshot.input_start_history[-1][3]))
+        sampler.backend.feedback_observation_snapshot = lambda: replace(snapshot, input_start_history=history)
+    due = sampler.capture_due(at + .001)
+    if due is not None and sampler.capture_request_due(due):
+        sampler.capture_requested(due)
+    sample_pixels(sampler, at + .03, at + .05,
+        fast=pixels if direction is TimingFeedback.FAST else 0,
+        slow=pixels if direction is TimingFeedback.SLOW else 0)
+
+
+def dense_fixture():
+    backend, stream, phase, sampler, requests = fixture()
+    backend._random_great_feedback_enabled = False
+    observe(stream, sampler, 1, 1., TimingFeedback.FAST)
+    return backend, stream, phase, sampler, requests
+
+
+def test_dense_groups_each_supply_only_one_vote_to_original_three_vote_request():
+    _, stream, _, sampler, requests = dense_fixture()
+    for token, at, pixels in ((2, 1.35, 1000), (3, 1.7, 1300), (4, 2.1, 1600),
+            (5, 2.45, 1700), (6, 2.8, 1400), (7, 3.2, 1100)):
+        dense_sample(stream, sampler, token, at, pixels)
+    assert sampler.summary['ordinary_dense_direction_votes'] == 2
+    assert sampler.summary['direction_votes'] == 3
+    assert len(requests) == 1
+    assert requests[0][0] == 45.
+    assert requests[0][2]['ordinary_action_tokens'] == (1, 4, 7)
+    records = sampler.sniff_report()['counted_direction_votes']
+    assert [row['source'] for row in records] == ['ordinary', 'dense', 'dense']
+    assert records[-1]['action_tokens'] == (5, 6, 7)
+    import json
+    json.dumps(sampler.sniff_report(), allow_nan=False)
+
+
+@pytest.mark.parametrize('problem', ['static', 'random', 'calibration', 'applied', 'pending',
+    'missing', 'overlap', 'sequence-gap', 'token-order', 'clock-context', 'time-gap', 'grade', 'deferred'])
+def test_dense_fallback_requires_full_ordered_ordinary_evidence(problem):
+    backend, stream, _, sampler, requests = dense_fixture()
+    if problem == 'random':
+        backend._random_great_feedback_enabled = True
+    elif problem == 'calibration':
+        sampler._calibration_feedback = True
+    elif problem == 'applied':
+        sampler._single_tap_first_effect = True
+    elif problem == 'pending':
+        sampler._pending_observed_s = 1.1
+    elif problem == 'grade':
+        sampler._grade_extractor = SimpleNamespace(scores=lambda _: dict(category='PERFECT'))
+    elif problem == 'deferred':
+        sampler._deferred_simple = (None, TimingFeedback.FAST, 99., 99., None, {})
+    for token, at, pixels in ((2, 1.35, 1000), (3, 1.7, 1300), (4, 2.1, 1600)):
+        if problem == 'missing':
+            snapshot_method = backend.feedback_observation_snapshot
+            backend.feedback_observation_snapshot = lambda read=snapshot_method: replace(read(), input_start_history=())
+        if problem == 'sequence-gap' and token == 3:
+            execute_ticket(stream, 100, 1.6)
+        if problem == 'clock-context' and token == 3:
+            sampler._dense_group[-1]['context'] = ('other',)
+        if problem == 'time-gap' and token > 2:
+            at += .25
+        if problem == 'token-order' and token == 3:
+            token = 1
+        # pending/deferred只测试原采样资格；不能让假的待核票进入真实drain。
+        if problem in {'pending', 'deferred'}:
+            execute_ticket(stream, token, at)
+            sampler._target = stream.snapshot().ticket
+            sampler.frame_evidence = dict(request_s=at + .03, frame_sequence=token)
+            sampler._frame_upper_s = at + .05
+            sampler._dense_frame_pixels = (0, pixels)
+            assert not sampler._dense_direction_candidate(TimingFeedback.FAST, sampler._target,
+                stream.snapshot(), at + .05, False)
+            continue
+        dense_sample(stream, sampler, token, at, 1000 if problem == 'static' else pixels,
+            lower=1.39 if problem == 'overlap' and token == 3 else None)
+    assert sampler.summary['ordinary_dense_direction_votes'] == 0
+    assert not requests
+
+
+def test_dense_no_prior_vote_has_independent_warmup_and_reused_poll_is_ignored():
+    backend, stream, _, sampler, _ = fixture()
+    backend._random_great_feedback_enabled = False
+    sample_pixels(sampler, .9, .92, fast=1800)
+    for token, at, pixels in ((1, 1., 1000), (2, 1.35, 1300), (3, 1.7, 1600)):
+        dense_sample(stream, sampler, token, at, pixels)
+    assert sampler.summary['direction_votes'] == 0
+    sample_pixels(sampler, 1.73, 1.76, fast=1600, reused=True)
+    dense_sample(stream, sampler, 4, 2.1, 1700)
+    assert sampler.summary['direction_votes'] == 1
+    assert sampler.sniff_report()['counted_direction_votes'][0]['action_tokens'] == (2, 3, 4)
+
+
+def test_dense_same_key_recheck_can_strengthen_but_never_add_another_token():
+    _, stream, _, sampler, _ = dense_fixture()
+    for token, at, pixels in ((2, 1.35, 1000), (3, 1.7, 1100), (4, 2.1, 1200)):
+        dense_sample(stream, sampler, token, at, pixels)
+    assert sampler.summary['ordinary_dense_direction_votes'] == 0
+    sample_pixels(sampler, 2.17, 2.18, fast=1500)
+    assert sampler.summary['ordinary_dense_direction_votes'] == 1
+    sample_pixels(sampler, 2.19, 2.20, fast=1900)
+    assert sampler.summary['ordinary_dense_direction_votes'] == 1
+
+
+@pytest.mark.parametrize('boundary', ['blank', 'mixed', 'reverse', 'phase', 'stop'])
+def test_dense_partial_group_is_cleared_by_invalid_context(boundary):
+    backend, stream, _, sampler, _ = dense_fixture()
+    dense_sample(stream, sampler, 2, 1.35, 1000)
+    dense_sample(stream, sampler, 3, 1.7, 1300)
+    if boundary == 'phase':
+        sampler._reset_observation_epoch(1.8, 'test-epoch')
+    elif boundary == 'stop':
+        backend._native_input_stop_requested.set()
+        sampler.capture_due(1.8)
+    else:
+        sample_pixels(sampler, 1.8, 1.82, fast=1400 if boundary == 'mixed' else 0,
+            slow=1400 if boundary in {'mixed', 'reverse'} else 0)
+    assert not sampler._dense_group
+
+
+@pytest.mark.parametrize('last_at,expected', [(2.05, 0), (2.050001, 1)])
+def test_dense_vote_strictly_follows_last_normal_exposure_by_one_second(last_at, expected):
+    _, stream, _, sampler, _ = dense_fixture()
+    for token, at, pixels in ((2, 1.35, 1000), (3, 1.7, 1300), (4, last_at, 1600)):
+        dense_sample(stream, sampler, token, at, pixels)
+    assert sampler.summary['ordinary_dense_direction_votes'] == expected
+
+
+def test_normal_new_display_clears_partial_dense_group_and_cannot_be_reused():
+    _, stream, _, sampler, _ = dense_fixture()
+    dense_sample(stream, sampler, 2, 1.35, 1000)
+    dense_sample(stream, sampler, 3, 1.7, 1300)
+    observe(stream, sampler, 4, 2.1, TimingFeedback.FAST, refreshed=True)
+    assert not sampler._dense_group
+    assert sampler.summary['direction_votes'] == 2
+    assert sampler.summary['ordinary_dense_direction_votes'] == 0
+    sample_pixels(sampler, 2.17, 2.18, fast=1800)
+    assert sampler.summary['direction_votes'] == 2
+
+
+def test_deferred_vote_updates_dense_watermark_and_keeps_original_audit_times():
+    backend, stream, _, sampler, _, row = deferred_candidate()
+    backend._random_great_feedback_enabled = False
+    stream.observe_commit([row], 1.100, 1, 0., input_start_lower_s=1.086,
+        input_clock_context=('simple', 0., 'probe-midpoint'))
+    sampler.capture_due(1.101)
+    assert sampler._dense_counted_upper == 1.063
+    record = sampler.sniff_report()['counted_direction_votes'][0]
+    assert record['source'] == 'deferred'
+    assert record['observed_s'] == 1.063
+    assert record['confirmed_s'] == 1.101
+    assert record['action_token'] == 1
+
+
+def test_counted_vote_audit_is_bounded_and_survives_unmatched_frame_ring():
+    _, sampler, _ = grace_sampler()
+    sampler.votes.clear()
+    for token in range(1, 70):
+        sampler._simple_direction_new = True
+        sampler._frame_upper_s = token * 20. + .05
+        sampler._vote_direction(TimingFeedback.FAST, SimpleNamespace(action_token=token), token * 20.)
+    assert len(sampler.sniff_report()['counted_direction_votes']) == 64
+    assert sampler.sniff_report()['counted_direction_votes'][0]['action_token'] == 6
+    sampler.sniff_records.clear()
+    assert sampler.sniff_report()['counted_direction_votes'][-1]['action_token'] == 69

@@ -9,6 +9,9 @@ from .profile_store import RealtimeProfileStore
 
 
 NATIVE_TIMING_TRIAL_ARG = "--native-timing-trial"
+VISUAL_OBSERVE_ONLY_ARG = "--visual-observe-only"
+VISUAL_JOINT_ARG = "--visual-joint-feedback"
+VISUAL_SEVERE_ARG = "--visual-severe-recovery"
 DISABLE_NATIVE_TIMING_COMPENSATION_ARG = "--disable-native-timing-compensation"
 NATIVE_TIMING_TRIAL_ENV = "MAABANGDREAM_NATIVE_TIMING_TRIAL"
 NATIVE_WAIT_JITTER_TRIAL_ENV = "MAABANGDREAM_NATIVE_WAIT_JITTER_TRIAL"
@@ -20,12 +23,19 @@ COOPERATIVE_MEMBER_LOADING_GUARD_TRIAL_ENV = "MAABANGDREAM_COOPERATIVE_MEMBER_LO
 # 旧入口只为兼容启动脚本保留，保护状态以持久化运行选项为准。
 
 _native_timing_trial_enabled = False
+_visual_observe_only = False
+_visual_joint = False
+_visual_severe = False
 
 
 def configure_agent_runtime_flags(arguments: Sequence[str]) -> dict[str, bool]:
     """配置已验收的补偿和本次进程显式启用的开发候选。"""
 
-    global _native_timing_trial_enabled
+    global _native_timing_trial_enabled, _visual_observe_only, _visual_joint, _visual_severe
+    # 只接受开发启动器显式传参，避免正式进程继承调试环境或上次配置。
+    _visual_observe_only = VISUAL_OBSERVE_ONLY_ARG in arguments
+    _visual_joint = not _visual_observe_only and VISUAL_JOINT_ARG in arguments
+    _visual_severe = _visual_joint and VISUAL_SEVERE_ARG in arguments
     _native_timing_trial_enabled = not (
         DISABLE_NATIVE_TIMING_COMPENSATION_ARG in arguments
         or os.environ.get(NATIVE_TIMING_TRIAL_ENV) == "0"
@@ -41,6 +51,9 @@ def configure_agent_runtime_flags(arguments: Sequence[str]) -> dict[str, bool]:
     configure_regional_level_drift_trial(regional_level_drift_trial)
     return {
         "native_timing_compensation": _native_timing_trial_enabled,
+        "visual_observe_only": _visual_observe_only,
+        "visual_joint": _visual_joint,
+        "visual_severe": _visual_severe,
         "regional_level_drift_trial": regional_level_drift_trial,
         "cooperative_member_loading_guard_enabled": cooperative_member_loading_guard_enabled(),
         "deprecated_cooperative_member_loading_guard_trial_requested": (
@@ -48,6 +61,18 @@ def configure_agent_runtime_flags(arguments: Sequence[str]) -> dict[str, bool]:
             or os.environ.get(COOPERATIVE_MEMBER_LOADING_GUARD_TRIAL_ENV) == "1"
         ),
     }
+
+
+def visual_observe_only_enabled() -> bool:
+    return _visual_observe_only
+
+
+def visual_joint_enabled() -> bool:
+    return _visual_joint
+
+
+def visual_severe_enabled() -> bool:
+    return _visual_joint and _visual_severe
 
 
 def native_timing_compensation_enabled() -> bool:
