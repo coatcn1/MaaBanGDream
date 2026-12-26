@@ -8,6 +8,7 @@ from maa.agent.agent_server import AgentServer
 from maa.context import Context
 from maa.custom_action import CustomAction
 
+from .display import display_metrics
 from .profile_store import EnvironmentSignature, RealtimeProfileStore
 
 
@@ -77,9 +78,14 @@ class RealtimeProfileDraft(CustomAction):
             return True
         if image is None or image.ndim < 2:
             raise ValueError("截图数据无效，无法生成 Profile")
-        resolution = (int(image.shape[1]), int(image.shape[0]))
-        density = f"Override density: {int(params.get('dpi', 240))}"
-        payload = build_draft_payload(params, resolution, density)
-        path = RealtimeProfileStore(PROJECT_ROOT / "profiles").write(payload)
+        store = RealtimeProfileStore(PROJECT_ROOT / "profiles")
+        resolution, dpi = display_metrics(
+            controller, (int(image.shape[1]), int(image.shape[0])),
+            store.runtime_options(), int(params.get("dpi", 240)),
+        )
+        if context.tasker.stopping:
+            return True
+        payload = build_draft_payload(params, resolution, str(dpi))
+        path = store.write(payload)
         print(f"RealtimeProfileDraft path={path.name} accepted=false", flush=True)
         return True

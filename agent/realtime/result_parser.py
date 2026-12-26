@@ -99,13 +99,16 @@ class ResultParser:
     _labels = _raw_samples[:, 0]
     _samples = _raw_samples[:, 1:].reshape(-1, 32, 20)
 
+    def __init__(self, *, high_resolution: bool = False) -> None:
+        self.high_resolution = high_resolution
+
     def parse(self, image: np.ndarray) -> LiveResult:
         if image.shape[:2] != (720, 1280):
             raise ValueError(f"结算截图尺寸必须为1280x720，实际为{image.shape[:2]}")
         values: dict[str, int] = {}
         confidences: list[float] = []
         for name, (x1, y1, x2, y2) in self.FIELDS.items():
-            value, confidence = self._read_digits(image[y1:y2, x1:x2])
+            value, confidence = self._read_digits(image[y1:y2, x1:x2], high_resolution=self.high_resolution)
             values[name] = value
             confidences.append(confidence)
         result = LiveResult(**values, confidence=min(confidences))
@@ -139,6 +142,7 @@ class ResultParser:
             field_candidates[name] = self._field_candidates(
                 image[y1:y2, x1:x2],
                 expected_notes=expected_notes,
+                high_resolution=self.high_resolution,
             )
 
         # total -> (distance penalty, changed digits, chosen field values)
@@ -187,15 +191,10 @@ class ResultParser:
         crop: np.ndarray,
         *,
         expected_notes: int,
+        high_resolution: bool = False,
     ) -> list[tuple[int, float, int]]:
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        binary = cv2.threshold(gray, 238, 255, cv2.THRESH_BINARY_INV)[1]
-        width = binary.shape[1]
         cell_options: list[list[tuple[int, float, bool]]] = []
-        for index in range(4):
-            left = round(index * width / 4)
-            right = round((index + 1) * width / 4)
-            normalised = cls._normalise_glyph(binary[:, left:right])
+        for normalised in cls._field_glyphs(crop, high_resolution=high_resolution):
             selected, _confidence = cls._classify_glyph(normalised)
             distances = np.mean(
                 (
@@ -259,22 +258,53 @@ class ResultParser:
             )
 
     @staticmethod
-    def _read_digits(crop: np.ndarray) -> tuple[int, float]:
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        # Result digits are light gray on an almost-white card.
-        binary = cv2.threshold(gray, 238, 255, cv2.THRESH_BINARY_INV)[1]
-        width = binary.shape[1]
+    def _read_digits(crop: np.ndarray, *, high_resolution: bool = False) -> tuple[int, float]:
         digits: list[str] = []
         confidences: list[float] = []
-        for index in range(4):
-            left = round(index * width / 4)
-            right = round((index + 1) * width / 4)
-            cell = binary[:, left:right]
-            normalised = ResultParser._normalise_glyph(cell)
+        for normalised in ResultParser._field_glyphs(crop, high_resolution=high_resolution):
             digit, confidence = ResultParser._classify_glyph(normalised)
             digits.append(str(digit))
             confidences.append(confidence)
         return int("".join(digits)), float(np.mean(confidences))
+
+    @classmethod
+    def _field_glyphs(cls, crop: np.ndarray, *, high_resolution: bool = False) -> list[np.ndarray]:
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        height, width = gray.shape
+        cell_width = width / 4
+        # 高清归一后的边缘灰度会连接相邻字或横向分隔线；优先寻找首次完整
+        # 分离的四个字形，不让继续加粗后的轮廓把 6 闭合成 8。
+        # 既有二值样本没有重采样灰度，继续保留原来的固定分格路径。
+        if high_resolution and np.count_nonzero((gray > 0) & (gray < 255)) > gray.size * .1:
+            for threshold in range(190, 239):
+                binary = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY_INV)[1]
+                _count, labels, stats, _centres = cv2.connectedComponentsWithStats(binary)
+                components = sorted(
+                    ((label, item) for label, item in enumerate(stats[1:], 1) if item[3] >= height * .375
+                     and item[2] >= 4 and item[4] >= 25),
+                    key=lambda pair: pair[1][0],
+                )
+                if len(components) != 4:
+                    continue
+                boxes = [item for _label, item in components]
+                if (max(item[1] for item in boxes) - min(item[1] for item in boxes) > 4
+                        or max(item[3] for item in boxes) - min(item[3] for item in boxes) > 4
+                        or any(w > cell_width + 2 or h > height - 4
+                               or not index * cell_width <= x + w / 2 < (index + 1) * cell_width
+                               for index, (x, y, w, h, area) in enumerate(boxes))):
+                    continue
+                glyphs = []
+                for component, (x, y, w, h, area) in components:
+                    # 只保留该连通域，区域内其他小碎片不能拉伸归一字形。
+                    glyphs.append(cls._normalise_glyph(
+                        (labels[y:y + h, x:x + w] == component).astype(np.uint8) * 255))
+                if all(cls._classify_glyph(glyph)[1] >= .55 for glyph in glyphs):
+                    return glyphs
+                # 第一组完整轮廓仍有歧义时，不通过不断加粗来挑选有利答案。
+                break
+        binary = cv2.threshold(gray, 238, 255, cv2.THRESH_BINARY_INV)[1]
+        return [cls._normalise_glyph(binary[:, round(index * cell_width):round((index + 1) * cell_width)])
+                for index in range(4)]
 
     @staticmethod
     def _classify_glyph(normalised: np.ndarray) -> tuple[int, float]:

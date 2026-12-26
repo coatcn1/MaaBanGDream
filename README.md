@@ -45,7 +45,7 @@ v1.5.6 新增国服活动分数预测，改进竞演选房、协力开演和 Nat
 
 1. 前往 [Releases](https://github.com/coatcn1/MaaBanGDream/releases) 下载最新 Windows x64 完整包。
 2. **完整解压**，双击 `启动 MaaBanGDream.cmd`。
-3. 连接 Android 设备或模拟器，设置为 **1280 × 720、DPI 240**。
+3. 连接 Android 设备或模拟器，推荐 **1280 × 720、DPI 240**。1080p 和 1440p 试用方法见[使用说明](docs/usage.md#高分辨率演奏)。
 4. 按[使用指南](docs/usage.md)配置游戏，实时演奏前完成校准并选择匹配的 Profile，再添加任务运行。
 
 > [!IMPORTANT]
@@ -58,7 +58,7 @@ v1.5.6 新增国服活动分数预测，改进竞演选房、协力开演和 Nat
 | 项目 | 要求 |
 | --- | --- |
 | 操作系统 | Windows 10 / 11 x64 |
-| Android 画面 | 1280 × 720，DPI 240 |
+| Android 画面 | 16:9 横屏，默认 1280 × 720、DPI 240，可选高分辨率演奏 |
 | 演出环境 | 帧率、画质、流速及引擎与所选 Profile 一致 |
 
 Native 为默认关闭的实验功能；雷电和 MuMu 须分别使用匹配的 Profile。固定运行时组合见 [runtime-compatibility.json](runtime-compatibility.json)。

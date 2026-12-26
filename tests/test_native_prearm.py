@@ -188,6 +188,44 @@ def _repository(chart: Path):
     )
 
 
+@pytest.mark.parametrize("matches", [True, False])
+def test_hd_surface_must_match_after_handshake_before_caching(tmp_path, matches):
+    from agent.realtime.native_play import NativeMinitouchBackend
+
+    class Backend(FakeBackend):
+        configure_touch_surface = NativeMinitouchBackend.configure_touch_surface
+
+        def wait_until_ready(self, timeout_s):
+            size = (1440, 2560) if matches else (720, 1280)
+            self._device = SimpleNamespace(max_x=size[0], max_y=size[1], surface_rotation=1)
+            return super().wait_until_ready(timeout_s)
+
+    backend = Backend()
+    timers = TimerFactory()
+    manager = NativePrearmManager(timer_factory=timers)
+    chart = tmp_path / "expert.json"
+    options = dict(
+        controller=SimpleNamespace(
+            resolution=(2560, 1440), info={"adb_path": "adb", "adb_serial": "test"},
+        ),
+        live_run=_confirmed_run(),
+        difficulty="Expert",
+        project_root=tmp_path,
+        runtime_options={"native_realtime_enabled": True, "high_resolution_enabled": True},
+        repository=_repository(chart),
+        backend_factory=lambda *_args, **_kwargs: backend,
+        manager=manager,
+    )
+    if matches:
+        prepare_native_for_settings_gate(**options)
+        assert manager.consume("run-48", chart)._touch_surface.map_point(190, 590) == (259, 380)
+    else:
+        with pytest.raises(NativePrearmError, match="触摸面"):
+            prepare_native_for_settings_gate(**options)
+        assert backend.stop_calls == 1
+        assert not timers.timers
+
+
 def test_settings_prearm_disabled_is_a_strict_noop(tmp_path):
     manager = NativePrearmManager(timer_factory=TimerFactory())
 

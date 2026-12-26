@@ -19,6 +19,7 @@ from typing import Any, Callable
 import numpy as np
 
 from . import native_engine
+from .display import LOGICAL_SIZE, TouchSurface
 from .optional_diagnostics import safe_print
 from .native_minitouch import NativeMinitouchDevice
 from .playfield_monitor import LANE_CENTERS, PlayfieldDetector
@@ -902,6 +903,7 @@ class NativeMinitouchBackend:
             )
         self._timeline = native_engine.compile_chart(chart_path)
         self._game_clock_chart_path = Path(chart_path)
+        self._touch_surface: TouchSurface | None = None
         self._game_clock_environment = None
         self._actions: list[dict[str, object]] = list(
             self._timeline.compile_actions({})
@@ -2496,8 +2498,17 @@ class NativeMinitouchBackend:
         value = getattr(self._device, "max_contacts", None)
         return value if type(value) is int else None
 
+    def configure_touch_surface(self, resolution: tuple[int, int]) -> None:
+        """设备就绪后冻结坐标映射，发布线程不再查询设备。"""
+        self._touch_surface = TouchSurface.from_device(self._device, resolution)
+
     def configure_environment(self, environment) -> None:
         """冻结游戏时钟恢复环境，首音始终由判定线门控确认。"""
+        surface = getattr(self, "_touch_surface", None)
+        if surface is not None and environment is not None and (
+            surface.width, surface.height
+        ) != environment.resolution:
+            raise ValueError("Native 触摸面与当前 Profile 分辨率不一致")
         config = getattr(self, "_config", {})
         self._game_clock_environment = (environment if config.get("judgement_y") == TOUCH_Y
             and tuple(config.get("lane_centers", ())) == tuple(LANE_CENTERS) else None)
@@ -2871,30 +2882,21 @@ class NativeMinitouchBackend:
         rotation: int,
     ) -> tuple[int, int]:
         """把逻辑横屏坐标映射回 minitouch 的物理触摸面坐标。"""
-        if rotation == 1:
-            # ROTATION_90：内容顺时针旋转 90°。
-            return max_x - 1 - y, x
-        if rotation == 3:
-            # ROTATION_270：内容逆时针旋转 90°。
-            return y, max_y - 1 - x
-        if rotation == 2:
-            # ROTATION_180。
-            return max_x - 1 - x, max_y - 1 - y
-        return x, y
+        width, height = (max_y, max_x) if rotation in (1, 3) else (max_x, max_y)
+        return TouchSurface(width, height, rotation).map_point(x, y)
 
     def _apply_touch_surface_mapping(
         self,
         commands: list[str],
     ) -> list[str]:
-        """发布前统一旋转 d/m 的坐标，保证回执与 jlog 使用同一组坐标。"""
-        max_x = int(getattr(self._device, "max_x", 0) or 0)
-        max_y = int(getattr(self._device, "max_y", 0) or 0)
-        rotation = int(getattr(self._device, "surface_rotation", 0) or 0)
-        if rotation == 0 and max_y > max_x:
-            # 物理面是竖屏而游戏截图是横屏时，即使没解析出旋转值也按
-            # ROTATION_90 处理，避免坐标被压到同一列。
-            rotation = 1
-        if max_x <= 0 or max_y <= 0 or rotation == 0:
+        """在生成回执前映射 d/m，确保发送脚本、回执和 jlog 坐标一致。"""
+        surface = getattr(self, "_touch_surface", None)
+        if surface is None:
+            # 保留独立离线后端的 720p 通路；正式预武装必须先核验真实触摸面。
+            if not getattr(self._device, "max_x", 0) or not getattr(self._device, "max_y", 0):
+                return commands
+            surface = TouchSurface.from_device(self._device, LOGICAL_SIZE)
+        if surface.rotation == 0 and (surface.width, surface.height) == LOGICAL_SIZE:
             return commands
         mapped: list[str] = []
         for command in commands:
@@ -2902,19 +2904,7 @@ class NativeMinitouchBackend:
             if len(parts) < 4 or parts[0] not in {"d", "m"}:
                 mapped.append(command)
                 continue
-            try:
-                x = int(parts[2])
-                y = int(parts[3])
-            except ValueError:
-                mapped.append(command)
-                continue
-            new_x, new_y = self._rotate_touch_point(
-                x,
-                y,
-                max_x=max_x,
-                max_y=max_y,
-                rotation=rotation,
-            )
+            new_x, new_y = surface.map_point(int(parts[2]), int(parts[3]))
             parts[2] = str(new_x)
             parts[3] = str(new_y)
             mapped.append(" ".join(parts))

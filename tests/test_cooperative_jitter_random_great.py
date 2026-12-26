@@ -60,7 +60,7 @@ def _prepare(tmp_path, monkeypatch, *, mode="cooperative", great=True, jitter=Tr
 
     def factory(path, **kwargs):
         backend = NativeMinitouchBackend(
-            path, device=SimpleNamespace(max_contacts=10, request_reset=lambda: True), **kwargs)
+            path, device=SimpleNamespace(max_x=1280, max_y=720, max_contacts=10, request_reset=lambda: True), **kwargs)
         backend.arm = lambda: None
         backend.wait_until_ready = lambda *a, **kw: True
         for key, value in (backend_overrides or {}).items():

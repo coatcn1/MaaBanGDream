@@ -27,6 +27,7 @@ from .profile_store import (
     RealtimeProfileStore,
     engine_from_native_flag,
 )
+from .display import display_metrics
 from .rehearsal_action import frame_resolution
 from .runtime_options import opening_recording_enabled
 from .live_session import (
@@ -248,11 +249,21 @@ def _read_speed(image, roi: tuple[int, int, int, int]) -> float:
 def _expected_speed(context: Context, params: dict, image) -> tuple[float, str | None]:
     difficulty = str(params.get("difficulty", "Easy"))
     store = RealtimeProfileStore(PROJECT_ROOT / "profiles")
-    if bool(params.get("require_profile", False)):
-        runtime_options = store.runtime_options()
-        signature = EnvironmentSignature(
-            frame_resolution(image),
+    runtime_options = store.runtime_options()
+    if params.get("require_profile") or "calibration_resolution" in params:
+        resolution, dpi = display_metrics(
+            context.tasker.controller, frame_resolution(image), runtime_options,
             int(params.get("dpi", 240)),
+        )
+        if context.tasker.stopping:
+            raise InterruptedError("用户已停止任务")
+        if "calibration_resolution" in params and (
+            tuple(params["calibration_resolution"]) != resolution or dpi != params["dpi"]
+        ):
+            raise ValueError("校准期间分辨率或 DPI 已改变，请重新校准")
+    if bool(params.get("require_profile", False)):
+        signature = EnvironmentSignature(
+            resolution, dpi,
             int(params.get("game_fps", 60)),
             str(params.get("render_quality", "standard")),
             1.0,
@@ -264,7 +275,7 @@ def _expected_speed(context: Context, params: dict, image) -> tuple[float, str |
             difficulty=difficulty, current_signature=signature
         )
         return settings.note_speed, settings.profile_path.name
-    speeds = store.runtime_options()["calibration_note_speeds"]
+    speeds = runtime_options["calibration_note_speeds"]
     return float(speeds[difficulty]), None
 
 
