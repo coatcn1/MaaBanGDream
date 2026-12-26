@@ -77,6 +77,8 @@ FAST/SLOW 直接写回长期 Profile。切换 Native/Legacy 后须使用匹配�
 
 当前匹配器只支持 1280×720、240 DPI、60 FPS、标准画质、流速 5.0、音符样式 1、点击特效 4、关闭判定辅助特效和标准轨道坐标。其他环境仍按原方式演奏。复用已有截图，后台忙时跳帧。开场 8 秒内最多每秒采样 4 次，之后常规采样每秒最多 1 次。已有有效开场画面时最多延长至第 12 秒。延长期间若只差第三帧且未降频，允许在常规采样点之间多分析一张新图。补测超时保留原有两帧。常规开场匹配超预算时可重试一次，连续超时停止本局观察。
 
+演出记录的 `song_title` 优先使用本局确认的曲库标准名，`bestdori_song_id` 标明对应曲目。未匹配时保留实读标题或空值。`session.observed_song_title` 和 `session.observed_song_title_confidence` 保留识别文字和置信度。结算中已返回标题页时，`result_status` 记为 `title_interrupted`，演奏完成状态与成绩有效性分别记录。
+
 在单局结果的 `native.life_feedback.game_clock` 中查看 `mode`（联合为 `joint-feedback`，只观察为 `observe-only`）和 `ever_calibrated`（本局是否建立过基准）。`relative_drift_curve` 中的 `relative_lag_ms` 表示游戏画面相对开场基准的时间差，正值表示画面相对滞后。`relative_lag_bounds_ms` 保留原始区间，`window_lag_ms` 和 `window_bounds_ms` 记录三帧中位数与对应区间。缺失的测量不能按零偏移处理。核对微调效果时，按同局 `phase_events` 的首个受影响输入时间分段。
 
 普通演奏遇到密集单键时，若截图接近下一键的计划时间，程序会暂存一条有明确方向的 GREAT，等下一键的实际输入记录到达。只有能证明截图在下一键开始前已经完成，且仍在原判定有效期内，才计入这一票。方向字样持续显示时不会随每个按键重复计票。缺少执行记录或时间范围重叠时放弃补票。

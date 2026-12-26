@@ -58,6 +58,9 @@ class LiveRunContext:
     startup_final_cover_resolution: object | None = None
     # 本局首次准备时冻结；延迟预武装和重建不得重新读取正在编辑的 UI。
     native_runtime_options: dict | None = None
+    # 只用于展示。匹配和组曲身份复核继续使用 song_title 的实拍读数。
+    catalog_song_title: str | None = None
+    catalog_song_id: int | None = None
 
     def to_mapping(self) -> dict:
         return {
@@ -73,8 +76,12 @@ class LiveRunContext:
             "song_id": self.song_id,
             "song_id_method": self.song_id_method,
             "song_level": self.song_level,
-            "song_title": self.song_title,
-            "song_title_confidence": self.song_title_confidence,
+            "song_title": self.catalog_song_title or self.song_title,
+            "song_title_confidence": None if self.catalog_song_title else self.song_title_confidence,
+            "observed_song_title": self.song_title,
+            "observed_song_title_confidence": self.song_title_confidence,
+            "catalog_song_title": self.catalog_song_title,
+            "bestdori_song_id": self.catalog_song_id,
             "preparation_title_pending_final_cover": (
                 self.preparation_title_pending_final_cover
             ),
@@ -97,6 +104,15 @@ class LiveRunContext:
                 "reason": self.final_cover_reason,
             },
         }
+
+
+def catalog_record_fields(selection) -> dict:
+    """只从已通过本局匹配的曲库对象取名，不依据低置信文字重新查找。"""
+    title = getattr(selection, "title", None)
+    song_id = getattr(selection, "bestdori_song_id", None)
+    if isinstance(title, str) and title.strip() and type(song_id) is int and song_id > 0:
+        return {"catalog_song_title": title.strip(), "catalog_song_id": song_id}
+    return {"catalog_song_title": None, "catalog_song_id": None}
 
 
 _LOCK = RLock()

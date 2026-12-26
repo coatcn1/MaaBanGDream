@@ -30,7 +30,7 @@ except ImportError:
 
 from .chart_repository import CatalogSongIdentity, LocalChartRepository
 from .final_cover import FinalCoverConfirmation, FinalCoverResolution
-from .live_session import reset_live_run, update_live_run
+from .live_session import catalog_record_fields, reset_live_run, update_live_run
 from .performance_settings_action import verified_settings
 from .playfield_monitor import PlayfieldDetector
 from .profile_action import PROJECT_ROOT
@@ -615,6 +615,7 @@ class ContinuousRealtimeLive(CustomAction):
                 prepared_for_play=True,
             )
             update_live_run(
+                **catalog_record_fields(evidence.song),
                 song_id=evidence.song_id,
                 song_id_method=evidence.song_id_method,
                 song_level=(selection.level if selection is not None else None),

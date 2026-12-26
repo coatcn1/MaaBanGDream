@@ -41,6 +41,7 @@ from .live_failed_detector import (
     exit_failed_live,
 )
 from .live_session import (
+    catalog_record_fields,
     LiveRunContext,
     current_live_run,
     effective_difficulty_for_current_run,
@@ -2616,6 +2617,8 @@ class RealtimeProfilePlay(CustomAction):
                 )
             else:
                 live_run = update_live_run(prepared_for_play=False)
+            if not final_cover_required and selected_chart is not None:
+                live_run = update_live_run(**catalog_record_fields(selected_chart))
             live_run = update_live_run(
                 mode=run_mode,
                 difficulty=difficulty,
@@ -2831,6 +2834,7 @@ class RealtimeProfilePlay(CustomAction):
                         # 方向语义，不能退回无方向的通用视觉 FLICK。
                         chart_prediction_enabled = True
                     cover_updates = {
+                        **catalog_record_fields(selected_chart),
                         "song_id": confirmation.song_id,
                         "song_id_method": confirmation.song_id_method,
                         "final_cover_confirmed": True,
@@ -3468,6 +3472,7 @@ class RealtimeProfilePlay(CustomAction):
         capture_metrics = stats.stage_timings_ms.get("capture", {})
         print(
             "RealtimeProfilePlay "
+            f"song_title={live_run.catalog_song_title or live_run.song_title!r} "
             f"frames={stats.processed_frames} actions={stats.dispatched_actions} "
             f"stopped={stats.stopped} life_abort={stats.aborted_for_life} "
             f"life_depleted={stats.life_depleted} completed={stats.completed} "

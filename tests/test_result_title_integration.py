@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import numpy as np
@@ -6,7 +7,10 @@ import pytest
 from agent import common_recover
 from agent.realtime import profile_play_action as play
 from agent.realtime.cooperative_action import CooperativeLiveFlow
+from agent.realtime.engine import EngineStats
+from agent.realtime.live_session import LiveRunContext, catalog_record_fields
 from agent.realtime.medley_action import MedleyFlow
+from agent.realtime.run_reporting import result_report_payload
 from agent.realtime.versus_action import VersusLiveFlow
 from test_common_recover import Context, argv
 from test_result_navigation import Clock, Job
@@ -63,3 +67,21 @@ def test_medley_title_does_not_fabricate_missing_result():
     runner = SimpleNamespace(capture=lambda: title_frame(quit_dialog=True),
                              continue_after_result_error=recover)
     assert MedleyFlow._collect_results(runner, session, ()) is sentinel
+
+
+@pytest.mark.parametrize("title,expected", [('EXIST', 'EXIST'), (None, 'EXISTAAAA'), ('', 'EXISTAAAA')])
+def test_catalog_title_is_only_used_for_reports(title, expected):
+    chart = SimpleNamespace(title=title, bestdori_song_id=325)
+    run = LiveRunContext("id", datetime.now(timezone.utc), "versus", "Expert",
+        song_title="EXISTAAAA", song_title_confidence=.61, **catalog_record_fields(chart))
+    result = result_report_payload(None, EngineStats(10, 7, False, completed=True),
+        timing_offset_ms=108, suggested_timing_offset_ms=None, run_context=run,
+        result_status="title_interrupted")
+    assert result["completed"] and not result["valid"] and not result["eligible_for_profile_acceptance"]
+    assert result["song_title"] == result["session"]["song_title"] == expected
+    assert result["session"]["observed_song_title"] == run.song_title == 'EXISTAAAA'
+    assert result["session"]["observed_song_title_confidence"] == run.song_title_confidence == .61
+    assert result["bestdori_song_id"] == (325 if title else None)
+    metadata = []
+    play._recorder_update_metadata(SimpleNamespace(update_session_metadata=metadata.append), run)
+    assert metadata == [result['session']]
