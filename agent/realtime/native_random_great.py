@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort
 from collections import Counter
 from dataclasses import dataclass
 import hashlib
@@ -274,6 +274,11 @@ def _within(times, at, radius):
     return bisect_left(times, key + margin) - bisect_right(times, key - margin)
 
 
+def _within_inclusive(times, key, margin):
+    # 扩窗候选允许更近的未移动邻键，边界整毫秒也按冲突处理。
+    return bisect_right(times, key + margin) - bisect_left(times, key - margin)
+
+
 def _balanced_sample(candidates, desired, rng):
     fast_only = [row for row in candidates if row[1] == (-1,)]
     slow_only = [row for row in candidates if row[1] == (1,)]
@@ -312,7 +317,7 @@ def _tail_candidate_pool(candidates, actions, tail_start_s, desired, offset_s=0)
     return pool, target
 
 
-def _verify_selected_plan(actions, result, selected, visible):
+def _verify_selected_plan(actions, result, selected, visible, *, strict_gap=False):
     selected_indices = {row[0] for row, _ in selected}
     shifts = {actions[index]["note_index"]: result[index]["due_s"] for index in selected_indices}
     final_times = sorted(round(shifts.get(note, at) * 1e9) for at, note, _ in visible)
@@ -322,12 +327,107 @@ def _verify_selected_plan(actions, result, selected, visible):
                 raise ValueError("随机 GREAT 复核发现非目标动作变化")
         elif before["kind"] != "tap" or before | {"due_s": after["due_s"]} != after:
             raise ValueError("随机 GREAT 复核发现手势变化")
-        elif _within(final_times, after["due_s"], .070) != 1:
+        elif (_within_inclusive(final_times, round(after['due_s'] * 1e9), 70_000_000)
+              if strict_gap else _within(final_times, after["due_s"], .070)) != 1:
             raise ValueError("随机 GREAT 复核发现判定间距不足")
+
+
+def _feedback_reservations(actions, ordinary, first):
+    from .native_feedback_ticket import SingleTapEligibility
+
+    eligibility = SingleTapEligibility(actions)
+    opportunities = sorted((row for row in actions if row['note_index'] in ordinary
+        and float(row['due_s']) >= first + 12. and eligibility.eligible(row)),
+        key=lambda row: float(row['due_s']))
+    # 每组保留连续四个机会，给同向判定留下凑齐三票的空间。
+    reserved = [row for i, row in enumerate(opportunities) if i % 6 < 4]
+    return opportunities, reserved
+
+
+def _within_feedback_mask(random_times, due):
+    key = round(float(due) * 1e9)
+    return bisect_right(random_times, key) != bisect_left(random_times, key - 300_000_000)
+
+
+def _feedback_safe_candidates(candidates, actions, reserved, offset):
+    reserved_notes = {row['note_index'] for row in reserved}
+    times = sorted(round(float(row['due_s']) * 1e9) for row in reserved)
+    safe = []
+    for index, signs, overlap in candidates:
+        row = actions[index]
+        if row['note_index'] in reserved_notes:
+            continue
+        # 偏移后的随机判定及其后三百毫秒不能覆盖任何预留普通键。
+        signs = tuple(sign for sign in signs if bisect_right(times,
+            round((float(row['due_s']) + sign * offset + .300) * 1e9))
+            == bisect_left(times, round((float(row['due_s']) + sign * offset) * 1e9)))
+        if signs:
+            safe.append((index, signs, overlap))
+    return safe
+
+
+def _adaptive_selection(actions, strict, relaxed, selected, *, first, last, desired, offset, rng,
+                        minimum_spacing_s=0., feedback_times=()):
+    # 保留已经选中的尾段键；扩窗只补缺，不重新抽签或替换较晚的键。
+    kept = len(selected)
+    selected = list(selected)
+    chosen = {row[0] for row, _ in selected}
+    chosen_times = sorted(round(float(actions[i]['due_s']) * 1e9) for i in chosen)
+    margin = round(max(2 * offset + .070, minimum_spacing_s + 2 * offset) * 1e9)
+    opening_end = first + 12.
+    stages = []
+    fast = sum(sign < 0 for _, sign in selected)
+    def mask_cost(index, sign):
+        at = round((float(actions[index]['due_s']) + sign * offset) * 1e9)
+        return bisect_right(feedback_times, at + 300_000_000) - bisect_left(feedback_times, at)
+    for start_percent in range(80, -1, -10):
+        start = max(opening_end, first + start_percent / 100 * (last - first))
+        before = len(selected)
+        # 每个窗口先使用原有安全键，再检查能单独偏移的普通键。
+        for candidates in (strict, relaxed):
+            available, _ = _tail_candidate_pool(candidates, actions, start, desired, offset)
+            rng.shuffle(available)
+            if feedback_times:
+                # 同窗优先占用较少普通机会的键，随机种子仅决定相同代价的次序。
+                available.sort(key=lambda row: min(mask_cost(row[0], sign) for sign in row[1]))
+            for row in available:
+                if len(selected) >= desired:
+                    break
+                index, signs, _ = row
+                due = float(actions[index]['due_s'])
+                key = round(due * 1e9)
+                if index in chosen or _within_inclusive(chosen_times, key, margin):
+                    continue
+                # 优先补较少的方向；首批尾窗的既有随机结果保持不变。
+                preferred = -1 if fast < len(selected) - fast else 1
+                if feedback_times:
+                    best_cost = min(mask_cost(index, sign) for sign in signs)
+                    signs = tuple(sign for sign in signs if mask_cost(index, sign) == best_cost)
+                sign = preferred if preferred in signs else signs[0]
+                selected.append(((index, signs, row[2]), sign))
+                fast += sign < 0
+                chosen.add(index)
+                insort(chosen_times, key)
+        stages.append(dict(start_percent=start_percent, start_s=start, added=len(selected)-before))
+        if len(selected) >= desired or start <= opening_end:
+            break
+    # 最后补入的键可能只允许一个方向。只反转本次补选中双向均安全的键。
+    for i in range(len(selected) - 1, kept - 1, -1):
+        if abs(2 * fast - len(selected)) <= 1:
+            break
+        row, sign = selected[i]
+        if len(row[1]) == 2 and (sign < 0) == (2 * fast > len(selected)):
+            selected[i] = row, -sign
+            fast += sign
+    return selected, stages
 
 
 def plan_random_great(actions, *, options, mode, run_id, level=None, total_judgements,
                       ordinary_single_note_indices, safety_context=None):
+    from .runtime_flags import adaptive_random_great_enabled, feedback_priority_enabled
+
+    adaptive = adaptive_random_great_enabled()
+    priority = adaptive and feedback_priority_enabled()
     config = validate_random_great_options(options)
     active = random_great_enabled(config, mode)
     trusted_level = type(level) is int and 1 <= level <= 40
@@ -368,8 +468,10 @@ def plan_random_great(actions, *, options, mode, run_id, level=None, total_judge
     if not judgment_times:
         return list(actions), report
     counts = Counter(judgment_times)
+    single_margin = round((offset + .070) * 1e9)
+    pair_margin = round((2 * offset + .070) * 1e9)
     non_tap_times = sorted(round(row[0] * 1e9) for row in visible if not row[2])
-    candidates, active_contacts = [], set()
+    candidates, relaxed, active_contacts = [], [], set()
     for index, row in ordered:
         due, kind = float(row["due_s"]), row["kind"]
         if kind == "down":
@@ -379,8 +481,15 @@ def plan_random_great(actions, *, options, mode, run_id, level=None, total_judge
         if (kind != "tap" or row.get("note_index") not in ordinary or counts[round(due * 1e9)] != 1
                 or round(due * 1e9) in (judgment_times[0], judgment_times[-1])):
             continue
-        if _within(judgment_times, due, 2 * offset + .070) != 1:
-            continue
+        key = round(due * 1e9)
+        if adaptive:
+            strict = _within_inclusive(judgment_times, key, pair_margin) == 1
+            if not strict and _within_inclusive(judgment_times, key, single_margin) != 1:
+                continue
+        else:
+            strict = True
+            if _within(judgment_times, due, 2 * offset + .070) != 1:
+                continue
         if safety_context is None:
             if active_contacts or _within(non_tap_times, due, .200 + offset):
                 continue
@@ -396,12 +505,68 @@ def plan_random_great(actions, *, options, mode, run_id, level=None, total_judge
             signs = tuple(sign for sign in (-1, 1) if not _within(non_tap_times, due + sign * offset, .200))
             overlap = bool(overlapping)
         if signs:
-            candidates.append((index, signs, overlap))
+            (candidates if strict else relaxed).append((index, signs, overlap))
     rng = random.Random(seed)
     first_visible_s, last_visible_s = judgment_times[0] / 1e9, judgment_times[-1] / 1e9
+    opportunities, reserved = [], []
+    if priority:
+        opportunities, reserved = _feedback_reservations(actions, ordinary, first_visible_s)
+        candidates = _feedback_safe_candidates(candidates, actions, reserved, offset)
+        relaxed = _feedback_safe_candidates(relaxed, actions, reserved, offset)
     tail_start_s = first_visible_s + .8 * (last_visible_s - first_visible_s)
     pool, balanced_target = _tail_candidate_pool(candidates, actions, tail_start_s, desired, offset)
+    tail_pool_count = len(pool)
     selected = _balanced_sample(pool, desired, rng)
+    if priority:
+        # 分散规划必须从空集开始，避免旧尾窗抽签先占满一个可采判定时段。
+        selected = []
+    stages = []
+    spacing_fill_selected = 0
+    if adaptive:
+        opening_end = first_visible_s + 12.
+        selected = [(row, sign) for row, sign in selected
+                    if (float(actions[row[0]]['due_s']) >= opening_end
+                        and float(actions[row[0]]['due_s']) + sign * offset >= opening_end)]
+        baseline = list(selected)
+        if len(selected) < desired:
+            selected, stages = _adaptive_selection(actions, candidates, relaxed, selected,
+                first=first_visible_s, last=last_visible_s, desired=desired, offset=offset, rng=rng,
+                minimum_spacing_s=1. if priority else 0.,
+                feedback_times=tuple(round(float(row['due_s']) * 1e9) for row in opportunities))
+            if priority:
+                stages = [dict(stage, minimum_spacing_s=1.) for stage in stages]
+                if len(selected) < desired:
+                    before = len(selected)
+                    # 同一组预留键继续生效，只在缺额时允许更短的随机键间隔。
+                    selected, extra = _adaptive_selection(actions, candidates, relaxed, selected,
+                        first=first_visible_s, last=last_visible_s, desired=desired, offset=offset,
+                        rng=rng, minimum_spacing_s=.6,
+                        feedback_times=tuple(round(float(row['due_s']) * 1e9) for row in opportunities))
+                    spacing_fill_selected = len(selected) - before
+                    stages += [dict(stage, minimum_spacing_s=.6) for stage in extra]
+        # 补足失败仅回退当前局原有安全计划，不取消整局输入。
+        trial = list(actions)
+        for row, sign in selected:
+            index = row[0]
+            trial[index] = dict(actions[index], due_s=float(actions[index]['due_s']) + sign * offset)
+        try:
+            _verify_selected_plan(actions, trial, selected, visible, strict_gap=True)
+        except ValueError as exc:
+            selected = baseline
+            stages = []
+            spacing_fill_selected = 0
+            report['adaptive_fallback_reason'] = str(exc)
+        report.update(selection_policy='tail-expand-v2', opening_protected_seconds=12.,
+            selection_stages=stages, relaxed_eligible=len(relaxed),
+            single_neighbour_gap_ms=config["native_random_great_offset_ms"] + 70,
+            strict_tail_pool=tail_pool_count,
+            original_tail_selected=len(baseline), supplemental_selected=len(selected)-len(baseline),
+            selected_original_start_s=min((float(actions[row[0]]['due_s']) for row, _ in selected), default=None))
+        # 记录实际搜索的窗口和候选，避免把最初的尾窗容量误读为全局上限。
+        candidates, _ = _tail_candidate_pool(candidates + relaxed, actions, opening_end, desired, offset)
+        start = stages[-1]['start_s'] if stages else max(opening_end, tail_start_s)
+        pool, balanced_target = _tail_candidate_pool(candidates, actions, start, desired, offset)
+        tail_pool_count = len(_tail_candidate_pool(pool, actions, tail_start_s, desired, offset)[0])
     result, details = list(actions), []
     for (index, signs, overlap), sign in selected:
         row = actions[index]
@@ -412,8 +577,30 @@ def plan_random_great(actions, *, options, mode, run_id, level=None, total_judge
                                 planned_s=shifted, direction="FAST" if sign < 0 else "SLOW",
                                 during_separated_hold=overlap))
     fast = sum(sign < 0 for _, sign in selected)
-    selected_in_tail = sum(float(actions[row[0]]["due_s"]) >= tail_start_s for row, _ in selected)
-    _verify_selected_plan(actions, result, selected, visible)
+    selected_in_tail = sum(min(float(actions[row[0]]["due_s"]), float(result[row[0]]["due_s"]))
+                           >= tail_start_s for row, _ in selected)
+    _verify_selected_plan(actions, result, selected, visible, strict_gap=adaptive)
+    if priority:
+        selected_notes = {actions[row[0]]['note_index'] for row, _ in selected}
+        random_times = sorted(round(float(result[row[0]]['due_s']) * 1e9) for row, _ in selected)
+        original_times = sorted(float(actions[row[0]]['due_s']) for row, _ in selected)
+        remaining = [float(row['due_s']) for row in opportunities
+            if row['note_index'] not in selected_notes and not _within_feedback_mask(random_times, row['due_s'])]
+        boundaries = [min(first_visible_s + 12., last_visible_s), *remaining, last_visible_s]
+        report.update(selection_policy='tail-expand-feedback-priority-v3',
+            feedback_priority=True, feedback_opportunities=len(opportunities),
+            feedback_reserved=len(reserved), feedback_remaining=len(remaining),
+            feedback_masked=len(opportunities)-len(remaining),
+            feedback_max_gap_s=max((b-a for a, b in zip(boundaries, boundaries[1:])), default=0.),
+            feedback_reserved_note_indices=[row['note_index'] for row in reserved],
+            random_preferred_spacing_s=1.,
+            random_minimum_spacing_s=.6 if spacing_fill_selected else 1.,
+            random_spacing_fill_selected=spacing_fill_selected,
+            random_minimum_original_gap_s=min((b-a for a, b in zip(original_times, original_times[1:])), default=None),
+            random_minimum_planned_gap_s=min((b-a for a, b in zip(random_times, random_times[1:])), default=None)
+                / 1e9 if len(random_times) > 1 else None,
+            feedback_mask_seconds=.300,
+            shortfall_reason='feedback-priority-or-safe-capacity' if len(selected) < desired else None)
     report.update(eligible=len(candidates), eligible_both=sum(row[1] == (-1, 1) for row in candidates),
                   eligible_fast_only=sum(row[1] == (-1,) for row in candidates),
                   eligible_slow_only=sum(row[1] == (1,) for row in candidates),
@@ -421,9 +608,9 @@ def plan_random_great(actions, *, options, mode, run_id, level=None, total_judge
                   fast=fast, slow=len(selected) - fast, shortfall=max(0, desired - len(selected)),
                   selected_with_active_hold=sum(row[2] for row, _ in selected),
                   preferred_tail_start_s=tail_start_s, selection_pool=len(pool),
-                  selection_pool_start_s=float(actions[pool[0][0]]["due_s"]) if pool else None,
+                  selection_pool_start_s=min((float(actions[row[0]]["due_s"]) for row in pool), default=None),
                   balanced_target=balanced_target,
-                  eligible_in_preferred_tail=len(pool),
+                  eligible_in_preferred_tail=tail_pool_count,
                   selected_in_preferred_tail=selected_in_tail,
                   selected_before_preferred_tail=len(selected) - selected_in_tail,
                   selected_notes=details, selected_notes_truncated=len(selected) > len(details))

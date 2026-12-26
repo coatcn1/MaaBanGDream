@@ -746,7 +746,202 @@ static void test_ordinary_single_tap_authorizes_only_integer_steps_30_through_45
 }
 
 
+static void test_restore_future_random_taps_keeps_phase_and_atomic_identity() {
+    for (double shift : {-.048, .048}) {
+        Fixture fixture;
+        PlaybackSession session(fixture.callbacks());
+        auto first = counted_action(ActionKind::Tap, 0., 0);
+        auto random = counted_action(ActionKind::Tap, 2. + shift, 1);
+        auto last = counted_action(ActionKind::Tap, 4., 2);
+        CHECK(session.arm({first, random, last}, EngineConfig{}));
+        CHECK(session.restore_future_random_taps({{1, 2. + shift, 2.}}).empty());
+        CHECK(session.start(0));
+        CHECK(session.publish());
+        CHECK_EQ(session.apply_future_phase(45., 0., true), std::string("applied"));
+        CHECK(session.restore_future_random_taps({{1, 2. + shift, 2.}, {999, 3.048, 3.}}).empty());
+        CHECK_EQ(session.restore_future_random_taps({{1, 2. + shift, 2.}}), std::vector<int>({1}));
+        CHECK(session.restore_future_random_taps({{1, 2., 2. + shift}}).empty());
+        CHECK(std::abs(session.future_phase_offset_ms() - 45.) < 1e-9);
+        for (int i = 1; i < 15 && session.report().sent_actions < 3; ++i) {
+            fixture.now_s = i * .31;
+            session.publish();
+        }
+        bool found = false;
+        for (const auto& chunk : fixture.chunks) for (const auto& entry : chunk.actions) {
+            if (entry.action.note_index == 1) {
+                found = true;
+                CHECK(std::abs(entry.action.due_s - 2.) < 1e-9);
+                CHECK(std::abs(entry.engine_due_s - 2.045) < 1e-9);
+            }
+        }
+        CHECK(found);
+        CHECK(session.finish("complete"));
+        CHECK(session.restore_future_random_taps({{1, 2., 2. + shift}}).empty());
+    }
+}
+
+static void test_restore_future_random_taps_rejects_unsafe_and_published() {
+    for (int variant = 0; variant < 8; ++variant) {
+        Fixture fixture;
+        PlaybackSession session(fixture.callbacks());
+        auto first = counted_action(ActionKind::Tap, 0., 0);
+        auto random = counted_action(ActionKind::Tap, 2.048, 1);
+        auto last = counted_action(ActionKind::Tap, 4., 2);
+        if (variant == 1) random.kind = ActionKind::Flick;
+        if (variant == 2) random.contact = 3;
+        if (variant == 3) random.flick_direction = 1;
+        std::vector<ScheduledAction> actions{first, random, last};
+        if (variant == 4) actions.push_back(counted_action(ActionKind::Tap, 2.070, 3));
+        CHECK(session.arm(actions, EngineConfig{}));
+        CHECK(session.start(0));
+        CHECK(session.publish());
+        double original = variant == 5 ? 1.9 : 2.;
+        std::vector<std::tuple<int, double, double>> rows{{1, 2.048, original}};
+        if (variant == 0) rows.push_back(rows.front());
+        if (variant == 6) rows = {{0, 0., .048}};
+        if (variant == 7) rows = {{2, 4., 3.952}};
+        CHECK(session.restore_future_random_taps(rows).empty());
+        CHECK(session.state() == PlaybackState::Running);
+        CHECK(std::abs(session.future_phase_offset_ms()) < 1e-9);
+    }
+    Fixture fixture;
+    PlaybackSession session(fixture.callbacks());
+    CHECK(session.arm({counted_action(ActionKind::Tap, 0., 0),
+        counted_action(ActionKind::Tap, .348, 1), counted_action(ActionKind::Tap, 4., 2)}, EngineConfig{}));
+    CHECK(session.start(0));
+    CHECK(session.publish());
+    CHECK(session.restore_future_random_taps({{1, .348, .3}}).empty());
+}
+
+static void test_restore_skips_queue_boundary_and_stably_reorders_unpublished_moves() {
+    Fixture fixture;
+    PlaybackSession session(fixture.callbacks());
+    CHECK(session.arm({counted_action(ActionKind::Tap, 3., 0),
+        counted_action(ActionKind::Tap, 3.348, 1),
+        counted_action(ActionKind::Tap, 5.048, 2),
+        counted_action(ActionKind::Move, 5.02, 3, 4),
+        counted_action(ActionKind::Tap, 7., 4)}, EngineConfig{}));
+    CHECK(session.start(0));
+    CHECK(session.publish());
+    CHECK_EQ(session.restore_future_random_taps({{1, 3.348, 3.3}, {2, 5.048, 5.}}), std::vector<int>({2}));
+    for (int i = 1; i < 15 && session.report().sent_actions < 5; ++i) {
+        fixture.now_s = .31 * i;
+        session.publish();
+    }
+    bool found = false;
+    double previous = -1.;
+    for (const auto& chunk : fixture.chunks) for (const auto& action : chunk.actions) {
+        CHECK(action.engine_due_s >= previous);
+        previous = action.engine_due_s;
+        if (action.action.note_index == 2) {
+            found = true;
+            CHECK(std::abs(action.engine_due_s - 2.) < 1e-9);
+            CHECK(std::abs(action.action.due_s - 5.) < 1e-9);
+        }
+    }
+    CHECK(found);
+    Fixture boundary;
+    PlaybackSession near(boundary.callbacks());
+    CHECK(near.arm({counted_action(ActionKind::Tap, 0., 0),
+        counted_action(ActionKind::Tap, .55, 1), counted_action(ActionKind::Tap, 4., 2)}, EngineConfig{}));
+    CHECK(near.start(0));
+    CHECK(near.publish());
+    // 原输入尚未发布，但提前恢复会落到已排队窗口后仅2ms处。
+    CHECK(near.restore_future_random_taps({{1, .55, .502}}).empty());
+    CHECK_EQ(near.restore_future_random_taps({{1, .55, .598}}), std::vector<int>({1}));
+}
+
+static void test_restore_authenticated_original_tail_after_up_or_dropped_last_tap() {
+    for (bool with_up : {false, true}) {
+        Fixture fixture;
+        PlaybackSession session(fixture.callbacks());
+        std::vector<ScheduledAction> actions{
+            counted_action(ActionKind::Tap, 0., 0),
+            counted_action(ActionKind::Tap, 1.048, 1),
+            counted_action(ActionKind::Tap, 3.048, 2)};
+        if (with_up) actions.push_back(counted_action(ActionKind::Up, 4., 3, 1));
+        CHECK(session.arm(actions, EngineConfig{}));
+        CHECK(session.start(0));
+        CHECK(session.publish());
+        const std::vector<std::tuple<int, double, double>> rows{{1, 1.048, 1.}, {2, 3.048, 3.}};
+        CHECK(session.restore_future_random_taps(rows).empty());
+        CHECK(session.restore_future_random_taps(rows, 3.1).empty());
+        CHECK_EQ(session.restore_future_random_taps(rows, 4.), std::vector<int>({1, 2}));
+        CHECK(session.restore_future_random_taps({{2, 3., 3.048}}, 4.).empty());
+        for (int i = 1; i < 16 && session.report().sent_actions < actions.size(); ++i) {
+            fixture.now_s = i * .31;
+            session.publish();
+        }
+        CHECK(session.finish("restored original tail"));
+        bool found = false;
+        for (const auto& chunk : fixture.chunks) for (const auto& action : chunk.actions) {
+            if (action.action.note_index == 2) {
+                found = true;
+                CHECK(std::abs(action.action.due_s - 3.) < 1e-9);
+                CHECK(std::abs(action.engine_due_s - 3.) < 1e-9);
+            }
+        }
+        CHECK(found);
+        if (!with_up) CHECK(std::abs(fixture.chunks.back().window_end_s - 3.05) < 1e-9);
+    }
+    Fixture fixture;
+    PlaybackSession session(fixture.callbacks());
+    CHECK(session.arm({counted_action(ActionKind::Tap, 0., 0),
+        counted_action(ActionKind::Tap, 2.048, 1), counted_action(ActionKind::Tap, 4., 2)}, EngineConfig{}));
+    CHECK(session.start(0));
+    CHECK(session.publish());
+    // 认证的最后原谱时刻也不能授权首拍或真正末判定。
+    CHECK(session.restore_future_random_taps({{0, 0., .048}}, 4.).empty());
+    CHECK(session.restore_future_random_taps({{2, 4., 3.952}}, 4.).empty());
+}
+
+static void test_restore_binary_neighbours_and_many_unsorted_requests() {
+    for (bool duplicate : {false, true}) {
+        Fixture fixture;
+        PlaybackSession session(fixture.callbacks());
+        std::vector<ScheduledAction> actions{counted_action(ActionKind::Tap, 0., 0),
+            counted_action(ActionKind::Tap, 2.048, 1), counted_action(ActionKind::Tap, 4., 2)};
+        if (duplicate) actions.push_back(counted_action(ActionKind::Tap, 2.048, 3));
+        CHECK(session.arm(actions, EngineConfig{}));
+        CHECK(session.start(0));
+        CHECK(session.publish());
+        auto restored = session.restore_future_random_taps({{1, 2.048 + 5e-10, 2.}});
+        CHECK_EQ(restored.size(), static_cast<std::size_t>(duplicate ? 0 : 1));
+        if (!duplicate) {
+            for (int i = 1; i < 15 && session.report().sent_actions < 3; ++i) {
+                fixture.now_s = i * .31;
+                session.publish();
+            }
+            for (const auto& chunk : fixture.chunks) for (const auto& entry : chunk.actions)
+                if (entry.action.note_index == 1) CHECK(std::abs(entry.engine_due_s - 2.) < 1e-12);
+        }
+    }
+    Fixture fixture;
+    PlaybackSession session(fixture.callbacks());
+    std::vector<ScheduledAction> actions{counted_action(ActionKind::Tap, 0., 0)};
+    std::vector<std::tuple<int, double, double>> rows;
+    for (int i = 1; i <= 500; ++i) {
+        const double due = i * .5 + (i % 2 ? .048 : -.048);
+        actions.push_back(counted_action(ActionKind::Tap, due, i));
+        rows.emplace_back(i, due, i * .5);
+    }
+    actions.push_back(counted_action(ActionKind::Tap, 251., 501));
+    CHECK(session.arm(actions, EngineConfig{}));
+    CHECK(session.start(0));
+    // 不先发布，避免低水位窗口把第一个候选包含在内。
+    std::reverse(rows.begin(), rows.end());
+    CHECK_EQ(session.restore_future_random_taps(rows).size(), static_cast<std::size_t>(500));
+    CHECK(session.restore_future_random_taps(rows).empty());
+    CHECK(session.publish());
+    CHECK(session.state() == PlaybackState::Running);
+}
+
 int run_playback_session_tests() {
+    test_restore_binary_neighbours_and_many_unsorted_requests();
+    test_restore_authenticated_original_tail_after_up_or_dropped_last_tap();
+    test_restore_skips_queue_boundary_and_stably_reorders_unpublished_moves();
+    test_restore_future_random_taps_keeps_phase_and_atomic_identity();
+    test_restore_future_random_taps_rejects_unsafe_and_published();
     test_ordinary_single_tap_authorizes_only_integer_steps_30_through_45();
     test_explicit_large_step_keeps_old_limits_and_original_safety_gates();
     test_future_phase_shifts_only_unpublished_groups_and_final_tail();

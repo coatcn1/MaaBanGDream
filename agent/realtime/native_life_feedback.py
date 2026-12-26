@@ -45,8 +45,12 @@ class NativeLifeFeedback:
         self._target_valid_frames = 0
         self._single_tap_first_effect = False
         self._calibration_feedback = self._simple and getattr(backend, "_calibration_feedback", False)
+        self._continuous_fast = (self._simple and not self._calibration_feedback
+            and bool(getattr(backend, "_continuous_fast_feedback", False)))
+        self._feedback_priority = self._continuous_fast and bool(getattr(backend, "_feedback_priority", False))
         self._calibration_vote_grade = None
         self._calibration_frame_grade = None
+        self._ordinary_frame_grade = None
         # 显示寿命独立于票据、投票及相位槽；丢票或换阶段不能把旧字样变成新判定。
         self._simple_direction_upper = {}
         self._simple_direction_clear_upper = {}
@@ -54,6 +58,7 @@ class NativeLifeFeedback:
         self._target_direction_onset = None
         self._target_retrying = False
         self._deferred_simple = None
+        self._deferred_dense_pixels = None
         self._visual_evidence = None
         self._visual_evidence_fence_s = float('-inf')
         self._joint_attempted = False
@@ -65,6 +70,7 @@ class NativeLifeFeedback:
         self._severe_base = (0., None)
         self._severe_epoch = None
         self._severe_vote_fence_s = float('-inf')
+        self._dense_frame_pixels = (0, 0)
         self._dense_group = deque(maxlen=3)
         self._dense_warmup_upper = None
         self._dense_warmup_context = None
@@ -325,7 +331,8 @@ class NativeLifeFeedback:
                     self._clear_trend(reason)
                 self._ignore(reason)
                 self._consume_target()
-        if self._target is None and state is not None and state.ticket is not None:
+        if (self._target is None and state is not None and state.ticket is not None
+                and not getattr(state.ticket, 'passive_fast_pair', False)):
             ticket = state.ticket
             if ticket.action_token not in self._consumed_tokens:
                 self._target = ticket
@@ -490,6 +497,8 @@ class NativeLifeFeedback:
             cumulative_phase_ms=self._phase_status.cumulative_phase_ms if self._phase_status else None)
         if self._calibration_feedback:
             record["calibration_grade"] = self._calibration_frame_grade
+        elif self._continuous_fast and self._ordinary_frame_grade is not None:
+            record['ordinary_grade'] = self._ordinary_frame_grade
         record.update(direction_vote_count=len(self.votes),
                       direction_vote_window_seconds=self.VOTE_WINDOW_SECONDS,
                       oldest_direction_vote_age_ms=(now - self.votes[0][2]) * 1000 if self.votes else None,
@@ -510,6 +519,7 @@ class NativeLifeFeedback:
             minimum_post_interval_seconds=self.SAMPLE_INTERVAL_SECONDS if self._simple else None,
             direction_display_lifetime_seconds=self.SIMPLE_DIRECTION_LIFETIME_SECONDS if self._simple else None,
             direction_clear_pixels=self.SIMPLE_DIRECTION_CLEAR_PIXELS if self._simple else None,
+            continuous_fast=self._continuous_fast, dense_successor_proof=self._feedback_priority,
             first_effect=self._single_tap_first_effect, initial_step_ms=self._initial_step_ms,
             initial_vote_grace_seconds=self.INITIAL_VOTE_GRACE_SECONDS,
             initial_second_vote_max_age_seconds=self.INITIAL_SECOND_VOTE_MAX_AGE_SECONDS,
@@ -517,7 +527,8 @@ class NativeLifeFeedback:
                 maximum_interval_seconds=self.DENSE_GROUP_MAX_INTERVAL_SECONDS,
                 minimum_vote_separation_seconds=self.DENSE_VOTE_SEPARATION_SECONDS,
                 minimum_pixel_spread=self.DENSE_MIN_PIXEL_SPREAD,
-                first_effect_only=True, random_great_allowed=False),
+                first_effect_only=True, random_great_allowed=False,
+                clean_fast_in_random_plan=self._continuous_fast),
             subsequent_step_ms=None if self._calibration_feedback else 30,
             shrink_on_reversal=self._calibration_feedback), schema_version=3, capacity=self.SNIFF_CAPACITY, dropped=self.sniff_dropped,
                     raw_roi_included=False, ignored_reasons=dict(self.ignored_reasons),
@@ -554,6 +565,8 @@ class NativeLifeFeedback:
         self._dense_frame_pixels = (slow, fast)
         minimum = TimingFeedbackDetector.MIN_COLOURED_PIXELS
         signals = {direction for direction, pixels in ((TimingFeedback.FAST, fast), (TimingFeedback.SLOW, slow)) if pixels >= minimum}
+        if self._deferred_dense_pixels is not None and (len(signals) != 1 or kind is not TimingFeedback.FAST):
+            self._drop_deferred_simple('dense-display-ended')
         if self._dense_group and (len(signals) != 1 or kind is not self._dense_group[-1]['kind']):
             self._reset_dense_group('direction-or-colour-changed')
         if self._simple:
@@ -594,15 +607,62 @@ class NativeLifeFeedback:
             return
         self._simple_frame = image
         self._calibration_frame_grade = None
+        self._ordinary_frame_grade = None
         state, target = self._state(), self._target
-        decision = self._observe_signal(kind, signals, state, now)
+        if (self._continuous_fast and target is None and kind is TimingFeedback.FAST
+                and self._simple_direction_new and state is not None and state.ticket is not None
+                and state.ticket.passive_fast_pair and self._pair_can_complete(state, now)):
+            # 只复用当前已经送达的图，既不预取也不安排重试。最多对应一次方向显示。
+            self._target = target = state.ticket
+            self.summary['passive_fast_pair_frames'] += 1
+            self.roi_worthy = True
+            try:
+                decision = self._observe_signal(kind, signals, state, now)
+            finally:
+                if self._target is target:
+                    self._consume_target()
+        else:
+            decision = self._observe_signal(kind, signals, state, now)
         self._sniff(now, kind, slow, fast, decision, target_at_entry or target)
         # 视觉回执常晚于方向票。只在新图处理完、反向信号有机会否决后检查一次。
         if self._visual_evidence is not None and self.votes and visual_severe_enabled():
             self._try_severe_recovery(now, signals)
 
+    def _fast_supplement_allowed(self, target):
+        return (self._continuous_fast and not self._guard_active and self._terminal_phase_reason is None
+            and not self._phase_effect_unresolved and self._pending_observed_s is None
+            and not getattr(self.backend, '_random_great_feedback_disabled_reason', None)
+            and not getattr(self.backend, '_random_great_judgement_suppressed', False)
+            and (not getattr(self.backend, '_random_great_feedback_enabled', False)
+                 or target.random_display_clear))
+
+    def _pair_votes_ready(self, target):
+        return (self._fast_supplement_allowed(target) and len(self.votes) == 2
+            and all(vote[0] is TimingFeedback.FAST for vote in self.votes)
+            and self.votes[0][1] < self.votes[1][1] < target.action_token
+            and target.action_token > self._dense_counted_token)
+
+    def _pair_can_complete(self, state, now):
+        target = state.ticket
+        self._expire_votes(now)
+        if (not self._pair_votes_ready(target) or self._deferred_simple is not None
+                or target.action_token in self._consumed_tokens or not self._source_follows_effect(target)
+                or target.run_id != self._expected_run_id or target.judgement_sequence != state.judgement_sequence
+                or target.input_clock_context is None or target.input_clock_context != state.input_clock_context
+                or not state.input_start_history or not self._fast_after_clear
+                or now - target.actual_s > self.TICKET_TTL_SECONDS):
+            return False
+        # 旧 FAST 必须真实消失，且消失图的曝光上界早于本组最早输入；不能靠换键猜刷新。
+        cleared = self._simple_direction_clear_upper.get(TimingFeedback.FAST, float('-inf'))
+        first, last, lower, context = state.input_start_history[-1]
+        return (first + 1 == last == target.judgement_sequence and context == target.input_clock_context
+            and lower is not None and math.isfinite(lower)
+            and self._dense_counted_upper < cleared < lower <= target.actual_s
+            and target.actual_s + self.RENDER_WAIT_SECONDS <= self.frame_evidence['request_s'])
+
     def _observe_simple_direction(self, kind, signals, slow, fast, now):
         self._simple_direction_new = False
+        self._fast_after_clear = False
         request_s = self.frame_evidence['request_s']
         for direction, pixels, opposite_pixels in ((TimingFeedback.SLOW, slow, fast),
                 (TimingFeedback.FAST, fast, slow)):
@@ -632,6 +692,7 @@ class NativeLifeFeedback:
                 if self._deferred_simple is not None and self._deferred_simple[1] is not direction:
                     self._drop_deferred_simple('direction-reversed')
                 self._simple_direction_new = True
+                self._fast_after_clear = direction is TimingFeedback.FAST and previous is None
                 self.summary['ordinary_direction_displays'] += 1
                 self._event(dict(event='ordinary-direction-display', timestamp=now,
                     direction=direction.value, reason='display-lifetime-elapsed' if expired else 'new-display',
@@ -702,6 +763,7 @@ class NativeLifeFeedback:
         self._blank_baseline = None
         if self._simple:
             grade = self._grade_extractor.scores(self._simple_frame).get('category')
+            self._ordinary_frame_grade = grade
             if self._calibration_feedback:
                 # 起始偏移较大时可能连续出现 GOOD。只补认完整字形，颜色条本身不够。
                 if grade == 'unknown' and kind is not None:
@@ -736,6 +798,17 @@ class NativeLifeFeedback:
                     self._simple_direction_new = True
                     self.summary['calibration_grade_refreshes'] += 1
             if kind is not None and not self._simple_direction_new:
+                if (deferred_boundary and self._feedback_priority and kind is TimingFeedback.FAST
+                        and not target.passive_fast_pair and self._fast_supplement_allowed(target)
+                        and not self._single_tap_first_effect and target.input_clock_context is not None
+                        and self._deferred_simple is None):
+                    # 同色完整帧可能已经靠近下一键。只暂存本键的像素计数和时界，后继实发前不进组。
+                    self._deferred_dense_pixels = self._dense_frame_pixels
+                    self._deferred_simple = (target, kind, self._frame_upper_s, now,
+                        state.input_clock_context, dict(self.frame_evidence))
+                    self.summary['ordinary_dense_deferred_candidates'] += 1
+                    self._consume_target()
+                    return self._ignore('ordinary-dense-awaiting-successor-proof')
                 if self._dense_direction_candidate(kind, target, state, now, deferred_boundary):
                     self._simple_direction_new = True
                 else:
@@ -801,6 +874,8 @@ class NativeLifeFeedback:
         # 两次 post 用尽后只复用自然到达的新图，归属窗和 TTL 仍由原门禁终止。
 
     def _reset_dense_group(self, reason):
+        if self._deferred_dense_pixels is not None:
+            self._drop_deferred_simple('dense-' + reason)
         if reason == 'stopped':
             self._dense_warmup_upper = self._dense_warmup_context = None
         if self._dense_group:
@@ -812,7 +887,8 @@ class NativeLifeFeedback:
     def _dense_direction_candidate(self, kind, target, state, now, deferred):
         status = self._phase_status
         if (not self._simple or self._calibration_feedback or self._single_tap_first_effect
-                or getattr(self.backend, '_random_great_feedback_enabled', False)
+                or (getattr(self.backend, '_random_great_feedback_enabled', False)
+                    and not (kind is TimingFeedback.FAST and self._fast_supplement_allowed(target)))
                 or getattr(self.backend, '_random_great_feedback_disabled_reason', None)
                 or deferred or self._deferred_simple is not None or self._pending_observed_s is not None
                 or self._visual_refresh is not None or self._clocked is not None
@@ -902,6 +978,7 @@ class NativeLifeFeedback:
     def _drop_deferred_simple(self, reason):
         if self._deferred_simple is not None:
             self._deferred_simple = None
+            self._deferred_dense_pixels = None
             self.summary['ordinary_deferred_rejected'] += 1
             self._ignore('ordinary-deferred:' + reason)
 
@@ -910,7 +987,12 @@ class NativeLifeFeedback:
         if pending is None:
             return
         target, kind, upper, observed, context, evidence = pending
-        if now - target.actual_s > self.TICKET_TTL_SECONDS:
+        # 只等后继回执，画面必须在原票有效期内完成，不能重置图龄或方向票窗口。
+        allow_late_proof = (target.passive_fast_pair or (self._feedback_priority and kind is TimingFeedback.FAST
+                            and self._fast_supplement_allowed(target)))
+        if (now - target.actual_s > self.TICKET_TTL_SECONDS and not (
+                allow_late_proof and upper - target.actual_s <= self.TICKET_TTL_SECONDS
+                and 0 <= now - evidence['request_s'] <= .080)):
             self._drop_deferred_simple('expired')
             return
         if state is None or state.judgement_sequence <= target.judgement_sequence:
@@ -925,10 +1007,17 @@ class NativeLifeFeedback:
             self._drop_deferred_simple('context-invalid')
             return
         self._deferred_simple = None
+        pixels, self._deferred_dense_pixels = self._deferred_dense_pixels, None
+        original_pixels = self._dense_frame_pixels
         original, original_upper, original_new = self.frame_evidence, self._frame_upper_s, self._simple_direction_new
         self.frame_evidence, self._frame_upper_s, self._simple_direction_new = evidence, upper, True
         before = self.summary['direction_votes']
         try:
+            if pixels is not None:
+                self._dense_frame_pixels = pixels
+                self.summary['ordinary_dense_deferred_proven'] += 1
+                if not self._dense_direction_candidate(kind, target, state, now, False):
+                    return
             self._vote_direction(kind, target, now, observed_s=observed)
             if self.summary['direction_votes'] > before:
                 self.summary['ordinary_deferred_votes'] += 1
@@ -937,11 +1026,17 @@ class NativeLifeFeedback:
                     successor_sequence=state.judgement_sequence,
                     successor_input_bounds=state.input_start_history, **evidence))
         finally:
+            self._dense_frame_pixels = original_pixels
             self.frame_evidence, self._frame_upper_s, self._simple_direction_new = original, original_upper, original_new
 
     def _vote_direction(self, kind, target, now, *, observed_s=None, refresh_id=None, refresh_context=None):
         # 以确认时刻检查寿命，延迟送达的旧observed_s不能复活已经过期的第一票。
         self._expire_votes(now)
+        if self._continuous_fast and target is not None:
+            if target.action_token <= self._dense_counted_token:
+                return self._ignore('ordinary-token-already-counted')
+            if target.passive_fast_pair and (kind is not TimingFeedback.FAST or not self._pair_votes_ready(target)):
+                return self._ignore('passive-fast-pair-window-changed')
         if refresh_id is not None and refresh_context is None:
             return self._ignore('refresh-context-unavailable')
         if self._simple and not self._simple_direction_new:
@@ -978,11 +1073,18 @@ class NativeLifeFeedback:
             dense = self._dense_qualified_token == target.action_token
             if dense:
                 self.summary['ordinary_dense_direction_votes'] += 1
+            pair = self._continuous_fast and target.passive_fast_pair
+            if pair:
+                self.summary['passive_fast_pair_votes'] += 1
+            elif getattr(self.backend, "_random_restore_rows", ()):
+                self.backend.stop_random_great_on_vote(target.action_token, kind.value, observation_s)
             self._counted_vote_records.append(dict(action_token=target.action_token,
-                source='dense' if dense else 'deferred' if observed_s is not None else 'ordinary',
+                source='passive-fast-pair' if pair else
+                    'dense' if dense else 'deferred' if observed_s is not None else 'ordinary',
                 direction=kind.value, observed_s=observation_s, confirmed_s=now,
                 frame_sequence=self.frame_evidence.get('frame_sequence'), capture_upper_s=self._frame_upper_s,
-                **(self._dense_qualified_group if dense else {})))
+                **(self._dense_qualified_group if dense else
+                   dict(action_tokens=target.action_tokens) if pair else {})))
             if self._frame_upper_s is not None:
                 self._dense_counted_upper = max(self._dense_counted_upper, self._frame_upper_s)
             self._dense_counted_token = max(self._dense_counted_token, target.action_token)

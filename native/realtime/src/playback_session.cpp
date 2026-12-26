@@ -7,6 +7,7 @@
 #include <set>
 #include <stdexcept>
 #include <utility>
+#include <unordered_map>
 
 namespace mbdr {
 namespace {
@@ -110,6 +111,7 @@ bool PlaybackSession::arm(
     engine_config_.song_offset_s = 0.0;
     engine_config_.press_bias_ms = 0;
     entries_.clear();
+    restored_random_notes_.clear();
     entries_.reserve(actions.size());
     for (std::size_t index = 0; index < actions.size(); ++index) {
         const double due_s = actions[index].due_s;
@@ -389,6 +391,105 @@ bool PlaybackSession::publish(double window_end_cap_s) {
         report_.max_queue_depth_ms,
         std::max(0.0, queue_tail_s_ - current_s) * kMillis);
     return true;
+}
+
+std::vector<int> PlaybackSession::restore_future_random_taps(
+    const std::vector<std::tuple<int, double, double>>& rows, double original_last_judgement_s) {
+    if (state_ != PlaybackState::Running || rows.empty() || rows.size() > entries_.size()) return {};
+    // 先验证整组身份和间距，所有可能抛出的分配都在修改运行状态之前完成。
+    std::unordered_map<int, std::size_t> positions;
+    std::vector<double> judgements;
+    positions.reserve(entries_.size());
+    judgements.reserve(entries_.size());
+    for (std::size_t i = 0; i < entries_.size(); ++i) {
+        const auto& action = entries_[i].timed.action;
+        if (action.kind != ActionKind::Move && action.kind != ActionKind::Up)
+            judgements.push_back(action.due_s);
+        auto inserted = positions.emplace(action.note_index, i);
+        if (!inserted.second) inserted.first->second = entries_.size();
+    }
+    if (judgements.size() < 3) return {};
+    if (!std::is_sorted(judgements.begin(), judgements.end()))
+        std::sort(judgements.begin(), judgements.end());
+    auto restored = restored_random_notes_;
+    struct Change { std::size_t index; double original; double shift; int note; };
+    std::vector<Change> changes;
+    std::vector<int> result;
+    std::vector<double> originals;
+    changes.reserve(rows.size());
+    originals.reserve(rows.size());
+    result.reserve(rows.size());
+    for (const auto& row : rows) {
+        const auto [note, shifted, original] = row;
+        auto found = positions.find(note);
+        if (note < 0 || found == positions.end() || found->second == entries_.size()
+            || !std::isfinite(shifted) || !std::isfinite(original)
+            || !restored.insert(note).second) return {};
+        const auto index = found->second;
+        const auto& action = entries_[index].timed.action;
+        const double actual = action.due_s;
+        const double amount = std::abs(actual - original);
+        // 原谱最后判定可能是 UP，或其输入已按漏键计划删除。只有调用方认证
+        // 原谱末判定后，才允许恢复当前末尾 TAP；默认接口保留旧首尾限制。
+        const bool authenticated_tail = std::isfinite(original_last_judgement_s)
+            && original_last_judgement_s > judgements.back() + kTimeEpsilon
+            && original_last_judgement_s - std::max(original, actual) > .070 + kTimeEpsilon;
+        if (action.kind != ActionKind::Tap || action.contact != -1 || action.flick_direction != 0
+            || std::abs(action.due_s - shifted) > kTimeEpsilon
+            || amount < .035 - kTimeEpsilon || amount > .060 + kTimeEpsilon
+            || actual <= judgements.front() || original <= judgements.front()
+            || (!authenticated_tail && (actual >= judgements.back() || original >= judgements.back()))) return {};
+        // 使用真实存储值定位自身。允许请求值有 epsilon 误差，但不能借此遗漏双押。
+        auto own = std::lower_bound(judgements.begin(), judgements.end(), actual);
+        if (own == judgements.end() || *own != actual) return {};
+        const auto separated = [actual, original_value = original](double value) {
+            return std::abs(value - actual) > .070 + kTimeEpsilon
+                && std::abs(value - original_value) > .070 + kTimeEpsilon;
+        };
+        // 单键最多移动60ms，小于原邻距70ms，恢复后仍在这两个相邻判定之间。
+        if ((own != judgements.begin() && !separated(*(own - 1)))
+            || (own + 1 != judgements.end() && !separated(*(own + 1)))) return {};
+        changes.push_back({index, original, original - actual, note});
+        originals.push_back(original);
+    }
+    // 多键恢复后同样验证彼此，防止两侧键同时恢复时挤进同一个窗口。
+    std::sort(originals.begin(), originals.end());
+    for (std::size_t i = 1; i < originals.size(); ++i)
+        if (originals[i] - originals[i - 1] <= .070 + kTimeEpsilon) return {};
+    const double current = now();
+    if (!std::isfinite(current) || current < last_clock_s_) return {};
+    const double fence = std::max({queue_tail_s_, published_completion_s_, current}) + .010;
+    std::vector<Change> safe;
+    auto final_restored = restored_random_notes_;
+    for (const auto& change : changes) {
+        const auto& entry = entries_[change.index];
+        const double due = entry.timed.engine_due_s + future_phase_offset_s_;
+        if (change.index < cursor_ || due <= fence + kTimeEpsilon
+            || due + change.shift <= fence + kTimeEpsilon) continue;
+        safe.push_back(change);
+        result.push_back(change.note);
+        final_restored.insert(change.note);
+    }
+    if (safe.empty()) return {};
+    // TAP 可能跨过没有判定的 MOVE/UP。只对未发布副本稳定排序，已发布前缀不动。
+    std::vector<Entry> candidate(entries_.begin() + cursor_, entries_.end());
+    for (const auto& change : safe) {
+        auto& entry = candidate[change.index - cursor_];
+        entry.timed.action.due_s = change.original;
+        entry.timed.engine_due_s += change.shift;
+        entry.completion_s += change.shift;
+    }
+    const auto before = [](const Entry& a, const Entry& b) {
+        if (a.timed.engine_due_s != b.timed.engine_due_s) return a.timed.engine_due_s < b.timed.engine_due_s;
+        return a.order < b.order;
+    };
+    if (!std::is_sorted(candidate.begin(), candidate.end(), before))
+        std::stable_sort(candidate.begin(), candidate.end(), before);
+    std::copy(candidate.begin(), candidate.end(), entries_.begin() + cursor_);
+    restored_random_notes_.swap(final_restored);
+    for (std::size_t i = entries_.size(); i-- > cursor_;)
+        completion_suffix_max_[i] = std::max(completion_suffix_max_[i + 1], entries_[i].completion_s);
+    return result;
 }
 
 std::string PlaybackSession::apply_future_phase(

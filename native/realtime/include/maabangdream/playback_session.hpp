@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <tuple>
+#include <unordered_set>
 #include <vector>
 
 #include "maabangdream/minitouch_log.hpp"
@@ -114,6 +116,10 @@ public:
     // 低于 low_water 时至多发布一个窗口；队列充足时返回 false 但不失败。
     bool publish(double window_end_cap_s = std::numeric_limits<double>::quiet_NaN());
     bool supports_window_end_cap() const noexcept { return true; }
+    // 仅 owner 撤销尚未发布的随机 TAP，保留整局相位和已发布凭据。
+    std::vector<int> restore_future_random_taps(
+        const std::vector<std::tuple<int, double, double>>& rows,
+        double original_last_judgement_s = std::numeric_limits<double>::quiet_NaN());
 
     // 单 owner 在下一次发布前调用；只移动未发布动作，不改锚点或已发布回执。
     std::string apply_future_phase(double delta_ms, double contact_available_s,
@@ -171,6 +177,7 @@ private:
     EngineConfig engine_config_;
     PlaybackState state_ = PlaybackState::Idle;
     std::vector<Entry> entries_;
+    std::unordered_set<int> restored_random_notes_;
     std::size_t cursor_ = 0;
     uint64_t next_sequence_ = 1;
     double queue_tail_s_ = 0.0;

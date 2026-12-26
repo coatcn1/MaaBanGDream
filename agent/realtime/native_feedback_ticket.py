@@ -2,7 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from collections import Counter, deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import math
 
 from .native_observation_clock import JLOG_DEVICE_UNCERTAINTY_S, ObservationClockView
@@ -77,9 +77,49 @@ class FeedbackReceiptIdentityChain:
         self._executed_bits = bytearray(len(self._registered_bits))
         self._recent_executions = deque(maxlen=128)
         self._by_note = {}
+        self._restore_candidates = {}
+        self._restored = {}
         for identity in plan.actions:
             self._by_note.setdefault(identity.note_index, []).append(identity)
         self._publish_input_snapshot()
+
+    def prepare_random_restores(self, original, eligibility):
+        # 还原资格只从未移位的原谱建立，不能把移位后避开长条的键当成可采单键。
+        natural = SingleTapEligibility(original)
+        rows = []
+        for identity in self.plan.actions:
+            if not identity.intentional:
+                continue
+            action = original[identity.ordinal]
+            if self.plan.identity_for(dict(action, due_s=identity.planned_due_s)) != identity or (
+                    float(action['due_s']) != identity.original_due_s):
+                raise ValueError("随机反馈还原来源与原谱不一致")
+            key = identity.planned_key
+            self._restore_candidates[identity.note_index] = replace(identity, intentional=False,
+                planned_due_s=identity.original_due_s, planned_key=(key[0], identity.original_due_s, *key[2:]))
+            if natural.eligible(action):
+                eligibility.include_original(action)
+            rows.append((identity.note_index, identity.planned_due_s, identity.original_due_s))
+        return tuple(rows)
+
+    def accept_random_restores(self, notes):
+        # 仅认 Native 确认的未发布集合。旧块的回执始终沿用注册时的身份。
+        changes = {note: self._restore_candidates[note] for note in notes if type(note) is int}
+        if (len(changes) != len(notes) or self._restored
+                or any(row.ordinal in self._registered for row in changes.values())):
+            raise ValueError("随机反馈还原回执重复或已发布")
+        self._restored = changes
+
+    def identity_for(self, action):
+        restored = self._restored.get(action.get("note_index"))
+        if restored is None:
+            return self.plan.identity_for(action)
+        # 用原有完整签名校验其余字段，不为同一编号同时接受原时间和旧移位时间。
+        planned = self.plan.actions[restored.ordinal]
+        if (action["due_s"] != restored.original_due_s
+                or self.plan.identity_for(dict(action, due_s=planned.planned_due_s)) != planned):
+            raise ValueError("随机反馈还原动作不匹配")
+        return restored
 
     def _publish_input_snapshot(self):
         self._input_snapshot = FeedbackVisualInputSnapshot(bytes(self._registered_bits),
@@ -126,7 +166,7 @@ class FeedbackReceiptIdentityChain:
         additions = {}
         ordinals = set()
         for item in items:
-            identity = self.plan.identity_for(item["action"])
+            identity = self.identity_for(item["action"])
             key = self.source_key(identity.note_index, identity.kind,
                                   self._canonical_source_due(item["engine_due_s"]))
             if (identity.ordinal not in self._allowed or identity.ordinal in self._registered
@@ -219,20 +259,25 @@ def action_key(action):
 
 
 class SingleTapEligibility:
-    def __init__(self, actions, *, allow_groups=False):
+    def __init__(self, actions, *, allow_groups=False, collect_fast_pairs=False):
         ordered = sorted(actions, key=lambda row: float(row["due_s"]))
         counts = Counter(float(row["due_s"]) for row in ordered if row["kind"] in JUDGEMENT_KINDS)
         tap_counts = Counter(float(row["due_s"]) for row in ordered if row["kind"] == "tap")
         interference = sorted(float(row["due_s"]) for row in ordered if row["kind"] in {"flick", "up"})
         active = set()
         self._eligible = set()
+        pairs = {}
         for row in ordered:
             due, kind = float(row["due_s"]), row["kind"]
             homogeneous = counts[due] == tap_counts[due] if allow_groups else counts[due] == 1
-            if kind == "tap" and not active and homogeneous:
+            pair = collect_fast_pairs and counts[due] == tap_counts[due] == 2
+            if kind == "tap" and not active and (homogeneous or pair):
                 lo, hi = bisect_left(interference, due - .2), bisect_right(interference, due + .2)
                 if lo == hi:
-                    self._eligible.add(action_key(row))
+                    if homogeneous:
+                        self._eligible.add(action_key(row))
+                    if pair:
+                        pairs.setdefault(due, []).append((row.get("note_index"), row.get("lane")))
             if kind == "down":
                 active.add(row.get("contact"))
             elif kind == "up":
@@ -240,6 +285,15 @@ class SingleTapEligibility:
             elif kind == "flick" and row.get("contact", -1) >= 0:
                 active.discard(row.get("contact"))
             # move 不结束 HOLD/Slide；未闭合 contact 会保守阻断其后的单键资格。
+        # 在预武装时固定双押身份，执行时按完整原谱编号配对，拆成两个 commit 不认。
+        self.fast_pairs = frozenset(tuple(sorted((left, right)))
+            for group in pairs.values() if len(group) == 2
+            for (left, a), (right, b) in (group,)
+            if type(left) is int and type(right) is int and left != right and a != b)
+
+    def include_original(self, action):
+        # 仅身份链接受还原回执后，原谱时间的别名才有机会被命中。
+        self._eligible.add(action_key(action))
 
     def eligible(self, action):
         return action_key(action) in self._eligible
@@ -260,6 +314,8 @@ class FeedbackObservationTicket:
     execution_engine_s: float | None = None
     execution_engine_uncertainty_ms: float | None = None
     input_clock_context: tuple | None = None
+    passive_fast_pair: bool = False
+    random_display_clear: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,11 +334,12 @@ class FeedbackTicketStream:
     STRIDE = 1
     CAPACITY = 256
 
-    def __init__(self, run_id, *, random_great_feedback_guard_enabled=False):
+    def __init__(self, run_id, *, random_great_feedback_guard_enabled=False, fast_pairs=()):
         if type(random_great_feedback_guard_enabled) is not bool:
             raise ValueError("random_great_feedback_guard_enabled 必须是布尔值")
         self.run_id = run_id
         self._random_great_guard_enabled = random_great_feedback_guard_enabled
+        self._fast_pairs = frozenset(fast_pairs)
         self._last_intentional_device_us = None
         self._last_device_us = None
         self._guard_clock_error = None
@@ -346,7 +403,9 @@ class FeedbackTicketStream:
         ticket = None
         reason = "non-single-tap"
         guard_reason = self._random_great_guard_reason(judgements, device_actual_s)
-        if (len(judgements) == len(receipts) and all(row.get("feedback_single_tap")
+        passive_pair = (bool(self._fast_pairs) and len(judgements) == len(receipts) == 2
+                        and self._is_fast_pair(judgements))
+        if (len(judgements) == len(receipts) and all((passive_pair or row.get("feedback_single_tap"))
                 and row.get("action_kind") == "tap" and row.get("command") == "d" for row in judgements)
                 and len({float(row["planned_engine_s"]) for row in judgements}) == 1):
             row = judgements[0]
@@ -362,13 +421,31 @@ class FeedbackTicketStream:
                         tuple(int(item["action_token"]) for item in judgements), device_actual_s,
                         execution_engine_s=execution_engine_s,
                         execution_engine_uncertainty_ms=execution_engine_uncertainty_ms,
-                        input_clock_context=input_clock_context)
-                    reason = "ticket-created"
+                        input_clock_context=input_clock_context, passive_fast_pair=passive_pair,
+                        random_display_clear=self._random_display_clear(judgements))
+                    reason = "passive-pair-created" if passive_pair else "ticket-created"
                 else:
                     reason = "stride-skipped"
         self._record(reason, action_tokens=[int(row["action_token"]) for row in judgements],
                      actual_s=actual_s, judgement_sequence=sequence)
         self._publish(ticket, sequence, actual_s, uncertainty)
+
+    def _is_fast_pair(self, rows):
+        left, right = rows
+        a, b = left.get("source_note_index"), right.get("source_note_index")
+        return (type(a) is int and type(b) is int and (min(a, b), max(a, b)) in self._fast_pairs
+                and 0 < left["action_token"] < right["action_token"]
+                and not any(row.get("intentional_random_great") for row in rows))
+
+    def _random_display_clear(self, rows):
+        # 同色字样可能残留一秒。连续 FAST 补票比普通单键的 300ms 保护更严格。
+        return (self._random_great_guard_enabled and self._last_device_us is not None
+                and (self._last_intentional_device_us is None
+                     or self._last_device_us - self._last_intentional_device_us > 1_000_000)
+                and all(row.get("feedback_identity_trusted") is True
+                        and row.get("intentional_random_great") is False
+                        and type(row.get("source_note_index")) is int
+                        and row.get("note_index") == row.get("source_note_index") for row in rows))
 
     def _random_great_guard_reason(self, judgements, device_actual_s):
         if not self._random_great_guard_enabled:

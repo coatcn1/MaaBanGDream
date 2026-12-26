@@ -671,6 +671,8 @@ PYBIND11_MODULE(maabangdream_realtime, module) {
         .def("publish", &PlaybackSession::publish,
             py::arg("window_end_cap_s") = std::numeric_limits<double>::quiet_NaN())
         .def("supports_window_end_cap", &PlaybackSession::supports_window_end_cap)
+        .def("restore_future_random_taps", &PlaybackSession::restore_future_random_taps,
+            py::arg("rows"), py::arg("original_last_judgement_s") = std::numeric_limits<double>::quiet_NaN())
         .def("apply_future_phase", &PlaybackSession::apply_future_phase,
             py::arg("delta_ms"), py::arg("contact_available_s"),
             py::arg("post_random_display_large_step") = false)

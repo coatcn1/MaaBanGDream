@@ -892,6 +892,9 @@ class NativeMinitouchBackend:
         self._random_great_feedback_enabled = False
         self._random_great_identity_enabled = False
         self._random_great_feedback_plan = None
+        self._random_restore_rows = ()
+        self._random_stop_vote = None
+        self._original_last_judgement_s = None
         self._random_great_feedback_identity_chain = None
         self._random_great_feedback_disabled_reason = None
         self._random_great_report = {"enabled": False, "status": "disabled", "actual_great_measured": False}
@@ -925,7 +928,7 @@ class NativeMinitouchBackend:
                 safe_print(f"NativeRandomGreat warning={type(exc).__name__}: {exc}; 保留原始输入", flush=True)
             else:
                 safe_print("NativeRandomGreat " + json.dumps({key: value for key, value in report.items()
-                    if key != "selected_notes"}, ensure_ascii=False), flush=True)
+                    if key not in {"selected_notes", "feedback_reserved_note_indices"}}, ensure_ascii=False), flush=True)
         if self._random_great_identity_enabled:
             try:
                 from .native_random_great import build_random_great_feedback_plan
@@ -1108,16 +1111,45 @@ class NativeMinitouchBackend:
         self._feedback_tickets = None
         self._feedback_single_taps = None
         self._feedback_ticket_disabled_reason = None
+        self._continuous_fast_feedback = False
+        from .runtime_flags import feedback_priority_enabled
+        self._feedback_priority = (self.life_feedback_enabled and not self._calibration_feedback
+                                   and feedback_priority_enabled())
+        priority_random = self._random_great_feedback_enabled and self._random_great_report.get("feedback_priority")
+        if priority_random:
+            self._random_great_report.update(restored_count=0, remaining_selected=self._random_great_report["selected"],
+                                             priority_status="armed")
+            if (self._random_great_feedback_plan is None
+                    or not callable(getattr(self._session, "restore_future_random_taps", None))):
+                # 旧 Native 或缺少完整原谱映射时，保留已独立规划的漏键，开演前撤回全部随机偏移。
+                originals = {row["note_index"]: row for row in canonical_actions if row["kind"] == "tap"}
+                self._actions = [originals[row["note_index"]] if row["kind"] == "tap" else row
+                                 for row in self._actions]
+                self._random_great_report.update(priority_status="prearm-fallback", remaining_selected=0,
+                    restored_count=self._random_great_report["selected"],
+                    priority_reason=self._random_great_feedback_disabled_reason or "native-restore-unavailable")
+                self._random_great_feedback_enabled = self._random_great_identity_enabled = False
+                self._random_great_feedback_disabled_reason = None
         if self.life_feedback_enabled:
             try:
+                from .runtime_flags import continuous_fast_enabled
+                self._continuous_fast_feedback = (self._simple_single_tap_feedback
+                    and not self._calibration_feedback and continuous_fast_enabled())
+                self._feedback_single_taps = SingleTapEligibility(self._actions,
+                    collect_fast_pairs=self._continuous_fast_feedback)
                 self._feedback_tickets = FeedbackTicketStream(self._run_id,
+                    fast_pairs=self._feedback_single_taps.fast_pairs,
                     random_great_feedback_guard_enabled=(
                         self._random_great_identity_enabled and self._simple_single_tap_feedback))
-                self._feedback_single_taps = SingleTapEligibility(self._actions, allow_groups=False)
                 if self._random_great_identity_enabled and self._random_great_feedback_plan is not None:
                     from .native_feedback_ticket import FeedbackReceiptIdentityChain
                     self._random_great_feedback_identity_chain = FeedbackReceiptIdentityChain(
                         self._random_great_feedback_plan, self._actions)
+                    if priority_random:
+                        self._original_last_judgement_s = max(float(row["due_s"]) for row in canonical_actions
+                                                               if row["kind"] != "move")
+                        self._random_restore_rows = self._random_great_feedback_identity_chain.prepare_random_restores(
+                            canonical_actions, self._feedback_single_taps)
             except Exception as exc:
                 self._feedback_ticket_disabled_reason = f"init:{type(exc).__name__}: {exc}"
         if self.life_feedback_enabled and not all(callable(method) for method in (
@@ -2569,7 +2601,7 @@ class NativeMinitouchBackend:
             if identity_chain is not None and not self._random_great_feedback_disabled_reason:
                 try:
                     identity_chain.register_chunk(sequence, list(chunk.get('actions', [])), registered_host_s=self._clock())
-                    identity_eligible = {identity_chain.plan.identity_for(item['action']).ordinal
+                    identity_eligible = {identity_chain.identity_for(item['action']).ordinal
                         for item in chunk.get('actions', []) if self._feedback_single_taps.eligible(item['action'])}
                 except Exception as exc:
                     self._disable_feedback_tickets('source-identity', exc)
@@ -2951,6 +2983,30 @@ class NativeMinitouchBackend:
             raise outcome
         return outcome
 
+    def stop_random_great_on_vote(self, token, direction, observed_s):
+        # 观察线程仅发布一次已计票事实。撤随机偏移不占用相位请求槽，也不修改 Profile。
+        if (getattr(self, "_random_restore_rows", ()) and self._random_stop_vote is None
+                and not self._random_great_feedback_disabled_reason and not self._feedback_ticket_disabled_reason):
+            self._random_stop_vote = (token, direction, observed_s)
+
+    def _consume_random_stop(self):
+        vote = self._random_stop_vote
+        if not self._random_restore_rows or vote is None:
+            return
+        rows, self._random_restore_rows = self._random_restore_rows, ()
+        report = self._random_great_report
+        report.update(priority_token=vote[0], priority_direction=vote[1], priority_observed_s=vote[2])
+        try:
+            # 仅会话 owner 能改未编译的输入。不要根据时间猜哪些键已发送，按实际回执换身份。
+            restored = self._session.restore_future_random_taps(rows, self._original_last_judgement_s)
+            self._random_great_feedback_identity_chain.accept_random_restores(restored)
+            report.update(priority_status="restored" if restored else "no-restore-confirmed",
+                          restored_count=len(restored), remaining_selected=len(rows) - len(restored),
+                          restored_note_indices=list(restored[:256]))
+        except Exception as exc:
+            report.update(priority_status="unconfirmed", priority_reason=type(exc).__name__, remaining_selected=None)
+            self._disable_feedback_tickets("random-restore", exc)
+
     def _drive_session(self) -> None:
         """由 owner 线程高频补充切片并推进取消超时。"""
         self._observe_new_logs()
@@ -2975,6 +3031,8 @@ class NativeMinitouchBackend:
                 f"pending={len(self._expected_commands)}"
             )
         if self._session_state == "running":
+            if getattr(self, "_random_restore_rows", ()) and self._random_stop_vote is not None:
+                self._consume_random_stop()
             self._consume_phase_candidate()
             cap = self._pending_phase_publish_cap()
             if cap is None:
@@ -3651,6 +3709,17 @@ class NativeMinitouchBackend:
                 tickets = getattr(self, '_feedback_tickets', None)
                 issued = {token for row in getattr(tickets, 'events', ()) if row.get('event') == 'ticket-created'
                           for token in row.get('action_tokens', ())}
+                # 双押只用首个 token 代表整组，且只能补齐普通 FAST 的第三票。
+                if (getattr(self, '_continuous_fast_feedback', False) and not joint_request
+                        and not severe_step and delta_ms > 0 and len(ordinary_action_tokens) == 3
+                        and ordinary_action_tokens[-1] not in issued
+                        and ordinary_action_tokens[0] < ordinary_action_tokens[1] < ordinary_action_tokens[2]):
+                    for event in reversed(tickets.events):
+                        if (event['event'] == 'passive-pair-created'
+                                and event['action_tokens'][0] == ordinary_action_tokens[-1]
+                                and 0 <= observed_s - event['actual_s'] <= .200):
+                            issued.add(ordinary_action_tokens[-1])
+                            break
                 if not set(ordinary_action_tokens) <= issued:
                     self._phase_request_rejection_reason = 'ordinary-single-tap-not-executed'
                     return False

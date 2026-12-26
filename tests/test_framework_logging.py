@@ -69,11 +69,18 @@ def test_server_applies_logging_policy_before_agent_startup(monkeypatch, capsys,
         "visual_observe_only": args == ["--visual-observe-only"],
         "visual_joint": False,
         "visual_severe": False,
+        "adaptive_random_great": True,
+        "feedback_priority": True,
+        "continuous_fast": False,
         "regional_level_drift_trial": False,
         "cooperative_member_loading_guard_enabled": True,
         "deprecated_cooperative_member_loading_guard_trial_requested": False,
     })
     monkeypatch.setattr(server, "native_wait_jitter_trial_enabled", lambda: False)
     server.main()
-    assert "visual_observe_only=True" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "visual_observe_only=True" in output
+    assert "adaptive_random_great=True" in output
+    assert "feedback_priority=True" in output
+    assert "continuous_fast=False" in output
     assert calls == [("log", path), ("start", "test-socket"), ("join",), ("stop",)]
