@@ -2133,6 +2133,106 @@ def test_home_reentry_explicitly_opens_live_and_cooperative_room_selection(
     assert clicks == [(1175, 645), (1060, 487)]
 
 
+def _reentry_flow(monkeypatch, tmp_path, *, entry=False):
+    from agent.realtime.vision_io import imread_unicode
+
+    flow = _bare_flow()
+    flow.settings["diagnostic_trace"] = True
+    flow.templates = {"room_search": imread_unicode(ROOT / "resource/image/cooperative/room_search.png")}
+    image = np.zeros((720, 1280, 3), np.uint8)
+    clock, clicks, captures = [0.0], [], []
+    def capture():
+        if flow.stopped():
+            raise InterruptedError("用户已停止任务")
+        captures.append(True)
+        return image
+    flow.capture = capture
+    flow.click = clicks.append
+    flow.context.run_recognition = lambda node, frame: (
+        SimpleNamespace(hit=True, box=SimpleNamespace(x=760, y=260, w=170, h=78))
+        if entry and node == "CooperativeLiveEntryTemplate" else None
+    )
+    monkeypatch.setattr(cooperative_action, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(cooperative_action.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(cooperative_action.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    return flow, clock, clicks, captures
+
+
+@pytest.mark.parametrize("entry", [False, True])
+def test_reentry_timeout_distinguishes_unseen_entry_from_undelivered_clicks(monkeypatch, tmp_path, entry):
+    flow, clock, clicks, captures = _reentry_flow(monkeypatch, tmp_path, entry=entry)
+    with pytest.raises(RuntimeError, match="30秒内未能重新进入协力房间选择页") as error:
+        flow.navigate_to_cooperative_room_selection("home")
+    assert "已离开协力结算" not in str(error.value)
+    if entry:
+        assert 1 <= len(clicks) <= 15
+        assert clicks == [(845, 299)] * len(clicks)
+        assert f"已点击协力入口 {len(clicks)} 次，未确认送达" in str(error.value)
+    else:
+        assert not clicks and "未识别到协力演出入口" in str(error.value)
+    assert 30 <= clock[0] < 30.5
+    assert len(list(tmp_path.glob("debug/recordings/cooperative-reentry-*/last-frame.png"))) == 1
+    assert captures
+
+
+@pytest.mark.parametrize("failure", ["return-false", "exception"])
+def test_reentry_evidence_failure_preserves_original_timeout(monkeypatch, tmp_path, failure):
+    flow, _clock, clicks, captures = _reentry_flow(monkeypatch, tmp_path)
+    saves = []
+    def save(path, image):
+        saves.append((path, image, len(captures)))
+        if failure == "exception":
+            raise OSError("证据写盘失败")
+        return False
+    monkeypatch.setattr(cooperative_action, "imwrite_unicode", save)
+    with pytest.raises(RuntimeError, match="未识别到协力演出入口"):
+        flow.navigate_to_cooperative_room_selection("home")
+    assert not clicks and len(saves) == 1
+    assert saves[0][2] == len(captures)
+
+
+def test_reentry_stop_during_entry_recognition_sends_no_click_or_evidence(monkeypatch, tmp_path):
+    flow, _clock, clicks, _captures = _reentry_flow(monkeypatch, tmp_path, entry=True)
+    recognize = flow.context.run_recognition
+    def stop_recognition(node, image):
+        result = recognize(node, image)
+        if node == "CooperativeLiveEntryTemplate":
+            flow.context.tasker.stopping = True
+        return result
+    flow.context.run_recognition = stop_recognition
+    with pytest.raises(InterruptedError):
+        flow.navigate_to_cooperative_room_selection("home")
+    assert not clicks
+    assert not list(tmp_path.glob("debug/recordings/cooperative-reentry-*/last-frame.png"))
+
+
+def test_180_second_preparation_timeout_recovers_through_real_reentry_before_next_attempt(monkeypatch, tmp_path):
+    flow, clock, clicks, _captures = _reentry_flow(monkeypatch, tmp_path, entry=True)
+    flow.settings.update(count=1)
+    flow.wait_for = lambda names, timeout: (clock.__setitem__(0, clock[0] + timeout) or (None, None))
+    recovered, attempts, progress = [], [], []
+    monkeypatch.setattr(cooperative_action, "discard_prearmed_backend", lambda reason: None)
+    monkeypatch.setattr(cooperative_action.CommonRecover, "run", lambda _self, context, argv: recovered.append(True) or True)
+    def click(point):
+        clicks.append(point)
+        patch = flow.templates["room_search"]
+        image = np.zeros((720, 1280, 3), np.uint8)
+        image[620:620 + patch.shape[0], 565:565 + patch.shape[1]] = patch
+        flow.capture = lambda: image
+    flow.click = click
+    def attempt(reuse_room=False):
+        attempts.append((clock[0], reuse_room))
+        if len(attempts) == 1:
+            flow.wait_for_preparation()
+        return True
+    flow.run_attempt = attempt
+    flow.progress_callback = lambda done, total: progress.append((done, total))
+    assert flow.run() is True
+    assert len(attempts) == 2 and attempts[1][0] >= 180
+    assert recovered == [True] and clicks == [(845, 299)]
+    assert progress == [(1, 1)]
+
+
 def test_normal_matching_count_stops_without_extra_match_or_stay():
     flow = _bare_flow()
     flow.settings = {

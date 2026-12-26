@@ -54,6 +54,7 @@ def test_native_live_select_accepts_both_layouts_without_ocr_or_device_input(tmp
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -90,19 +91,43 @@ assert tasker.bind(resource, controller)
 from maa.agent.agent_server import AgentServer
 AgentServer.custom_action = lambda _name: lambda cls: cls
 from agent.live_select import LiveSelectFind
+import agent.realtime.cooperative_action as cooperative
 from maa.library import Library
 import maa
 Library.open(Path(maa.__file__).parent / "bin", agent_server=False)
 assert resource.register_custom_action("LiveSelectFind", LiveSelectFind())
 
-def recognize(templates):
+def recognize(templates, frame=None):
     job = tasker.post_recognition(
         JRecognitionType.TemplateMatch,
         JTemplateMatch(template=templates, threshold=[entry["threshold"]]),
-        image,
+        image if frame is None else frame,
     ).wait()
     detail = job.get()
     return detail.nodes[0].recognition
+
+# 恢复入口使用真实 template_box/pipeline_box 和原生模板匹配，所有输入仅记坐标。
+marker = pipeline["CooperativeRoomSelectMarker"]
+room_patch = cv2.imdecode(np.fromfile(root / "resource/image" / marker["template"], dtype=np.uint8), cv2.IMREAD_COLOR)
+flow = object.__new__(cooperative.CooperativeLiveFlow)
+clock = [0.0]
+clicks = []
+flow.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=controller))
+flow.context.run_recognition = lambda node, frame: recognize(entry["template"], frame) if node == "CooperativeLiveEntryTemplate" else None
+flow.templates = {"room_search": room_patch}
+flow.settings = {"diagnostic_trace": False}
+flow.verify_preplay_recovery = lambda: None
+flow.capture = lambda: image.copy()
+cooperative.CommonRecover.run = lambda *_args: True
+cooperative.discard_prearmed_backend = lambda *_args: None
+original_clock, original_sleep = cooperative.time.monotonic, cooperative.time.sleep
+def arrive(point):
+    assert not flow.stopped()
+    clicks.append(point)
+    image[:] = 0
+    h, w = room_patch.shape[:2]
+    image[620:620+h, 565:565+w] = room_patch
+flow.click = arrive
 
 for template, x, y in (
     ("cooperative/live_entry.png", 970, 400),
@@ -125,12 +150,38 @@ for template, x, y in (
         "CooperativeSelectPage": {"next": [], "on_error": [], "custom_action_param": params},
     }).wait()
     assert action.succeeded, template
+    expected = (x + w // 2, y + h // 2)
+    assert flow.visible(image, "live_entry")
+    assert flow.template_box(image, "live_entry") == (x, y, w, h)
+    clicks.clear()
+    try:
+        cooperative.time.monotonic = lambda: clock[0]
+        cooperative.time.sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        flow.recover_room_preparation_timeout("进入协力房间后180秒内未出现不指定歌曲或准备页")
+    finally:
+        cooperative.time.monotonic, cooperative.time.sleep = original_clock, original_sleep
+    assert clicks == [expected], (template, clicks)
+    assert flow.visible(image, "room_search")
 
 # 仅凭颜色不能通过模板门禁。
 image[:] = 0
 image[202:345, 949:1162] = (213, 93, 183)
 image[382:526, 949:1162] = (70, 70, 235)
 assert not recognize(entry["template"]).hit
+assert not flow.visible(image, "live_entry")
+clicks.clear()
+try:
+    cooperative.time.monotonic = lambda: clock[0]
+    # 原生全图匹配无需重复几十次；一张负例后推进虚拟预算，验证不误点即可。
+    cooperative.time.sleep = lambda seconds: clock.__setitem__(0, clock[0] + 31)
+    try:
+        flow.navigate_to_cooperative_room_selection("home")
+        raise AssertionError("色块不应确认重进")
+    except RuntimeError as exc:
+        assert "未识别到协力演出入口" in str(exc)
+finally:
+    cooperative.time.monotonic, cooperative.time.sleep = original_clock, original_sleep
+assert clicks == []
 image[:] = 0
 assert not recognize(entry["template"]).hit
 marker = pipeline["CooperativeRoomSelectMarker"]
