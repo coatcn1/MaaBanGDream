@@ -3888,7 +3888,7 @@ class RealtimeProfilePlay(CustomAction):
                 f"good={result_data.good} bad={result_data.bad} miss={result_data.miss} "
                 f"fast={result_data.fast} slow={result_data.slow} "
                 f"timing_offset={timing_offset_ms}"
-                f"->{effective_timing_offset_ms}->{suggestion}",
+                f"->{effective_timing_offset_ms}->{stable_payload['suggested_timing_offset_ms']}",
                 flush=True,
             )
             # 正式演奏（非排练/校准）在结算稳定后把建议写回 Profile，
