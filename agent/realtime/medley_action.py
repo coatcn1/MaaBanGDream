@@ -81,6 +81,7 @@ from .profile_store import (
 )
 from .display import LOGICAL_SIZE, device_resolution, display_metrics
 from .rehearsal_action import frame_resolution
+from .result_title_screen import identify_result_title_screen
 from .result_navigation import (
     RESULT_ANIMATION_SKIP_POINT,
     STORY_NODES,
@@ -1965,6 +1966,8 @@ class MedleyFlow:
             )
             # 输入回执后立即刷新检查；固定等待会让三相节拍额外耗时 1.85 秒。
             image = self.capture()
+            if identify_result_title_screen(image):
+                raise RuntimeError("组曲成绩翻页时已返回标题页，停止推进")
             if hasattr(self, "context") and self.home_or_tour_select(image):
                 return True
             # PGGBM 在 BACK 后短暂缺失也不能省掉本轮最后的安全像素；只有
@@ -2086,6 +2089,10 @@ class MedleyFlow:
         while time.monotonic() < deadline:
             image = self.capture()
             last_image = image
+            if identify_result_title_screen(image):
+                return self.continue_after_result_error(
+                    session, results_completed=result_index, reason="组曲结算时已返回标题页，停止推进",
+                )
             if self.dismiss_quit_confirm(image):
                 unknown_back_attempts = 0
                 cadence_steps = 0

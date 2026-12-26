@@ -58,6 +58,7 @@ from .profile_store import (
 )
 from .display import LOGICAL_SIZE, device_resolution, display_metrics
 from .rehearsal_action import frame_resolution
+from .result_title_screen import identify_result_title_screen
 from .result_navigation import (
     RESULT_ANIMATION_SKIP_POINT,
     ResultNavigationStatus,
@@ -1265,6 +1266,7 @@ def _result_counts(result: LiveResult) -> tuple[int, ...]:
 
 
 class ResultCollectionStatus(str, Enum):
+    INTERRUPTED = "title_interrupted"
     STABLE = "stable"
     ADVANCED = "advanced"
     TIMED_OUT = "timed_out"
@@ -1659,6 +1661,12 @@ def collect_result(
                 page_state=navigation.page_state,
                 reason=navigation.reason,
             )
+        if navigation.status is ResultNavigationStatus.INTERRUPTED:
+            return ResultCollectionOutcome(
+                ResultCollectionStatus.INTERRUPTED, image=navigation.image,
+                elapsed_seconds=clock() - started_at, page_state=navigation.page_state,
+                reason="结算期间已返回标题页，停止推进并恢复登录",
+            )
         if navigation.status is ResultNavigationStatus.TIMED_OUT:
             return ResultCollectionOutcome(
                 ResultCollectionStatus.TIMED_OUT,
@@ -1737,6 +1745,13 @@ def collect_result(
             image = (controller() if callable(controller) else controller).post_screencap().wait().get()
         last_image = image
         now = clock()
+        interruption = identify_result_title_screen(image)
+        if interruption is not None:
+            return ResultCollectionOutcome(
+                ResultCollectionStatus.STOPPED if stopping() else ResultCollectionStatus.INTERRUPTED,
+                image=image, elapsed_seconds=now - started_at, page_state=interruption,
+                reason="结算期间已返回标题页，停止推进并恢复登录",
+            )
         if _dismiss_quit_confirm(
             image,
             controller,
@@ -2240,16 +2255,16 @@ class RealtimeProfileCheck(CustomAction):
             return False
 
 
-def _recover_completed_result(context):
+def _recover_completed_result(context, *, title_return=False):
     try:
         from ..common_recover import CompletedLiveRecover
     except ImportError:
         from common_recover import CompletedLiveRecover
     from types import SimpleNamespace
 
-    return CompletedLiveRecover().run(context, SimpleNamespace(custom_action_param=json.dumps({
+    params = {
         "home_node": "AutoLiveHomeMarker",
-        "back_only": True,
+        "back_only": not title_return,
         "back_acceleration_click_point": [1279, 719],
         "modal_cancel_nodes": ["QuitConfirmCancel"],
         "back_only_click_nodes": list((
@@ -2259,7 +2274,17 @@ def _recover_completed_result(context):
         "escape_interval_ms": 500,
         "escape_timeout_ms": 60000,
         "restart_limit": 1,
-    })))
+    }
+    if title_return:
+        # 标题页已脱离结算，交回通用登录流程，下载确认优先于通用取消。
+        params.update(
+            login_start_node="AutoLiveLoginScreenMarker", login_start_target=[640, 635],
+            login_marker_priority_attempts=3, escape_interval_ms=1500,
+            escape_after_login_start=True, result_title_guard=True,
+            click_nodes=["AutoLiveLoginTap", "AutoLiveLoginNext", "AutoLiveCommonClose",
+                         *params["back_only_click_nodes"]],
+        )
+    return CompletedLiveRecover().run(context, SimpleNamespace(custom_action_param=json.dumps(params)))
 
 
 def _continue_after_completed_play(method):
@@ -3790,11 +3815,14 @@ class RealtimeProfilePlay(CustomAction):
                 print("RealtimeProfilePlay result collection stopped by user", flush=True)
                 return True
             if outcome.status in {
+                ResultCollectionStatus.INTERRUPTED,
                 ResultCollectionStatus.TIMED_OUT,
                 ResultCollectionStatus.BLOCKED,
             }:
+                title_return = outcome.status is ResultCollectionStatus.INTERRUPTED
+                diagnostic_kind = "title" if title_return else "timeout"
                 diagnostic = result_output / (
-                    f"realtime-result-timeout-{result_stamp}.png"
+                    f"realtime-result-{diagnostic_kind}-{result_stamp}.png"
                 )
                 diagnostic_error = None
                 diagnostic_saved = False
@@ -3812,7 +3840,7 @@ class RealtimeProfilePlay(CustomAction):
                             "保存结算失败现场异常: "
                             f"{type(exc).__name__}: {exc}"
                         )
-                reason = outcome.reason or "结算数字在 60 秒内未稳定"
+                reason = outcome.reason or "结算读取超时或受阻"
                 timeout_payload = _result_report_payload(
                     None,
                     stats,
@@ -3822,6 +3850,8 @@ class RealtimeProfilePlay(CustomAction):
                     result_status=outcome.status.value,
                     reason=reason,
                 )
+                if title_return:
+                    timeout_payload["result_page_state"] = outcome.page_state
                 if diagnostic_saved:
                     timeout_payload["result_diagnostic_frame"] = str(
                         diagnostic.relative_to(PROJECT_ROOT).as_posix()
@@ -3831,7 +3861,7 @@ class RealtimeProfilePlay(CustomAction):
                 _write_json_atomic(result_report_path, timeout_payload)
                 write_calibration_payload(timeout_payload)
                 print(
-                    "RealtimeProfilePlay result_timeout=true "
+                    f"RealtimeProfilePlay result_{diagnostic_kind}=true "
                     f"diagnostic={diagnostic.name if diagnostic_saved else 'none'} "
                     f"reason={reason}",
                     flush=True,
@@ -3843,7 +3873,11 @@ class RealtimeProfilePlay(CustomAction):
                     f"[任务][实时演奏][结算][WARNING] {failure_reason}；演出已结束，继续后续步骤",
                     flush=True,
                 )
-                if not params.get("calibration_report") and run_mode not in ("cooperative", "versus"):
+                if context.tasker.stopping:
+                    return True
+                if title_return:
+                    _recover_completed_result(context, title_return=True)
+                elif not params.get("calibration_report") and run_mode not in ("cooperative", "versus"):
                     _recover_completed_result(context)
                 return True
             result_data = outcome.result
