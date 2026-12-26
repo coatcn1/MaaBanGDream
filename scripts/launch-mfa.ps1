@@ -15,6 +15,7 @@
     [switch]$DisableContinuousFast,
     [switch]$DisableFeedbackPriority,
     [switch]$DisableEarlyFeedback,
+    [switch]$DisableRecoveryGuard,
     [switch]$VerifyAdbEndpoint
 )
 
@@ -231,6 +232,7 @@ $interface.agent.child_exec = $python.Replace('\', '/')
 $agentArgs = @($agent.Replace('\', '/'))
 if (-not $DisableAdaptiveRandomGreat) { $agentArgs += '--adaptive-random-great' }
 if (-not $DisableEarlyFeedback) { $agentArgs += '--early-feedback' }
+if (-not $DisableRecoveryGuard) { $agentArgs += '--recovery-guard' }
 if (-not $DisableFeedbackPriority) { $agentArgs += '--feedback-priority' }
 if (-not $DisableContinuousFast) { $agentArgs += '--continuous-fast-feedback' }
 if (-not $DisableVisualObservation) {
@@ -276,6 +278,7 @@ $deployedAgentArgs = @(
         ConvertFrom-Json).agent.child_args
 )
 if ((('--adaptive-random-great' -in $deployedAgentArgs) -ne (-not $DisableAdaptiveRandomGreat)) -or
+    (('--recovery-guard' -in $deployedAgentArgs) -ne (-not $DisableRecoveryGuard)) -or
     (('--early-feedback' -in $deployedAgentArgs) -ne (-not $DisableEarlyFeedback)) -or
     (('--feedback-priority' -in $deployedAgentArgs) -ne (-not $DisableFeedbackPriority)) -or
     (('--continuous-fast-feedback' -in $deployedAgentArgs) -ne (-not $DisableContinuousFast))) {
@@ -404,6 +407,7 @@ Write-Host "Visual observation only: $('--visual-observe-only' -in $deployedAgen
 Write-Host "Visual joint feedback: $('--visual-joint-feedback' -in $deployedAgentArgs)"
 Write-Host "Visual severe recovery: $('--visual-severe-recovery' -in $deployedAgentArgs)"
 Write-Host "Adaptive random GREAT: $('--adaptive-random-great' -in $deployedAgentArgs)"
+Write-Host "Recovery guard: $('--recovery-guard' -in $deployedAgentArgs)"
 Write-Host "Early feedback: $('--early-feedback' -in $deployedAgentArgs)"
 Write-Host "Feedback priority: $('--feedback-priority' -in $deployedAgentArgs)"
 Write-Host "Continuous FAST feedback: $('--continuous-fast-feedback' -in $deployedAgentArgs)"

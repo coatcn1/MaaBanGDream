@@ -14,6 +14,7 @@ VISUAL_JOINT_ARG = "--visual-joint-feedback"
 VISUAL_SEVERE_ARG = "--visual-severe-recovery"
 ADAPTIVE_RANDOM_GREAT_ARG = "--adaptive-random-great"
 EARLY_FEEDBACK_ARG = "--early-feedback"
+RECOVERY_GUARD_ARG = "--recovery-guard"
 FEEDBACK_PRIORITY_ARG = "--feedback-priority"
 CONTINUOUS_FAST_ARG = "--continuous-fast-feedback"
 DISABLE_NATIVE_TIMING_COMPENSATION_ARG = "--disable-native-timing-compensation"
@@ -34,19 +35,21 @@ _adaptive_random_great = False
 _continuous_fast = False
 _feedback_priority = False
 _early_feedback = False
+_recovery_guard = False
 
 
 def configure_agent_runtime_flags(arguments: Sequence[str]) -> dict[str, bool]:
     """配置已验收的补偿和本次进程显式启用的开发候选。"""
 
     global _native_timing_trial_enabled, _visual_observe_only, _visual_joint, _visual_severe
-    global _adaptive_random_great, _continuous_fast, _feedback_priority, _early_feedback
+    global _adaptive_random_great, _continuous_fast, _feedback_priority, _early_feedback, _recovery_guard
     # 只接受开发启动器显式传参，避免正式进程继承调试环境或上次配置。
     _visual_observe_only = VISUAL_OBSERVE_ONLY_ARG in arguments
     _visual_joint = not _visual_observe_only and VISUAL_JOINT_ARG in arguments
     _visual_severe = _visual_joint and VISUAL_SEVERE_ARG in arguments
     _adaptive_random_great = ADAPTIVE_RANDOM_GREAT_ARG in arguments
     _early_feedback = EARLY_FEEDBACK_ARG in arguments
+    _recovery_guard = RECOVERY_GUARD_ARG in arguments
     _feedback_priority = FEEDBACK_PRIORITY_ARG in arguments
     _continuous_fast = CONTINUOUS_FAST_ARG in arguments
     _native_timing_trial_enabled = not (
@@ -69,6 +72,7 @@ def configure_agent_runtime_flags(arguments: Sequence[str]) -> dict[str, bool]:
         "visual_severe": _visual_severe,
         "adaptive_random_great": _adaptive_random_great,
         "early_feedback": _early_feedback,
+        "recovery_guard": _recovery_guard,
         "feedback_priority": _feedback_priority,
         "continuous_fast": _continuous_fast,
         "regional_level_drift_trial": regional_level_drift_trial,
@@ -82,6 +86,10 @@ def configure_agent_runtime_flags(arguments: Sequence[str]) -> dict[str, bool]:
 
 def adaptive_random_great_enabled() -> bool:
     return _adaptive_random_great
+
+
+def recovery_guard_enabled() -> bool:
+    return _recovery_guard
 
 
 def early_feedback_enabled() -> bool:

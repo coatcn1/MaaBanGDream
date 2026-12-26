@@ -117,6 +117,9 @@ public:
     bool wait_cost_recovery_enabled() const noexcept {
         return wait_cost_recovery_enabled_;
     }
+    void set_burst_recovery_enabled(bool enabled) noexcept {
+        burst_recovery_enabled_ = enabled;
+    }
     TouchTimingTrialReport timing_trial_report() const noexcept;
 
     // 切片边界追加补偿（例如 LatencyCalibrator 统计出的上一切片欠账）。
@@ -173,6 +176,7 @@ private:
     // 上次 w 取整后的欠账，跨 compile() 调用保留。
     double rounding_loss_ms_ = 0.0;
     bool wait_cost_recovery_enabled_ = false;
+    bool burst_recovery_enabled_ = false;
     double positive_recovered_ms_ = 0.0;
     std::size_t positive_recovery_waits_ = 0;
     std::size_t positive_budget_exhausted_ = 0;

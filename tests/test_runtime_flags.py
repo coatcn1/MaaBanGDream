@@ -31,6 +31,7 @@ def isolated_runtime_store(monkeypatch, tmp_path):
     monkeypatch.setattr(runtime_flags, "_continuous_fast", False)
     monkeypatch.setattr(runtime_flags, "_feedback_priority", False)
     monkeypatch.setattr(runtime_flags, "_early_feedback", False)
+    monkeypatch.setattr(runtime_flags, "_recovery_guard", False)
     monkeypatch.setattr(runtime_flags, "_native_timing_trial_enabled", runtime_flags._native_timing_trial_enabled)
     monkeypatch.setattr(chart_repository, "_regional_level_drift_trial_configured", None)
     monkeypatch.delenv(chart_repository.REGIONAL_LEVEL_DRIFT_TRIAL_ENV, raising=False)
@@ -87,6 +88,15 @@ def test_development_feedback_switches_are_independent(great, fast):
     assert not runtime_flags.adaptive_random_great_enabled()
     assert not runtime_flags.continuous_fast_enabled()
     assert not runtime_flags.feedback_priority_enabled()
+
+
+def test_recovery_guard_requires_explicit_launch_flag():
+    assert not runtime_flags.configure_agent_runtime_flags([])['recovery_guard']
+    try:
+        assert runtime_flags.configure_agent_runtime_flags(['--recovery-guard'])['recovery_guard']
+        assert runtime_flags.recovery_guard_enabled()
+    finally:
+        runtime_flags.configure_agent_runtime_flags([])
 
 
 def test_early_feedback_requires_explicit_agent_argument():

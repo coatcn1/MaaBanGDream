@@ -11,7 +11,7 @@ from .native_clocked_feedback import ClockedFeedbackEvidence
 from .native_visual_refresh import NativeVisualRefreshEvidence
 from .native_feedback_ticket import DEFAULT_FEEDBACK_INITIAL_STEP_MS, calibration_step_ms, validate_feedback_initial_step
 from .native_visual_evidence import VisualEvidence
-from .runtime_flags import early_feedback_enabled, visual_joint_enabled, visual_severe_enabled
+from .runtime_flags import recovery_guard_enabled, early_feedback_enabled, visual_joint_enabled, visual_severe_enabled
 
 
 class NativeLifeFeedback:
@@ -53,6 +53,9 @@ class NativeLifeFeedback:
             and bool(getattr(backend, "_continuous_fast_feedback", False)))
         self._feedback_priority = self._continuous_fast and bool(getattr(backend, "_feedback_priority", False))
         self._early_feedback = self._feedback_priority and early_feedback_enabled()
+        self._followup_enabled = self._continuous_fast and recovery_guard_enabled()
+        self._followup_votes = deque(maxlen=2)
+        self._followup_window = self._followup_base = None
         self._fast_origin = None
         self._fast_refreshes = deque(maxlen=12)
         self._fast_second_confirmed = False
@@ -170,6 +173,7 @@ class NativeLifeFeedback:
         self._fast_refreshes.clear()
 
     def _clear_trend(self, reason, *, revoke=True):
+        self._followup_votes.clear()
         self._forget_fast_origin()
         self.set_visual_evidence(None, _revoke_joint=False)
         self._reset_dense_group(reason)
@@ -563,7 +567,7 @@ class NativeLifeFeedback:
             direction_display_lifetime_seconds=self.SIMPLE_DIRECTION_LIFETIME_SECONDS if self._simple else None,
             direction_clear_pixels=self.SIMPLE_DIRECTION_CLEAR_PIXELS if self._simple else None,
             continuous_fast=self._continuous_fast, dense_successor_proof=self._feedback_priority,
-            early_feedback=self._early_feedback,
+            early_feedback=self._early_feedback, followup_enabled=self._followup_enabled,
             first_effect=self._single_tap_first_effect, initial_step_ms=self._initial_step_ms,
             initial_vote_grace_seconds=self.INITIAL_VOTE_GRACE_SECONDS,
             initial_second_vote_max_age_seconds=self.INITIAL_SECOND_VOTE_MAX_AGE_SECONDS,
@@ -626,6 +630,9 @@ class NativeLifeFeedback:
             # 局部丢票可能已清空趋势，真实反色仍须能否定本来源的 pending。
             direction = TimingFeedback.FAST if status.delta_ms > 0 else TimingFeedback.SLOW
         if direction is not None and signals and any(value != direction for value in signals):
+            self._followup_votes.clear()
+            if self._joint_source == 'followup-two-vote-visual' and self._pending_observed_s is not None:
+                self.set_visual_evidence(None)
             if self._clocked is None and not getattr(self.backend, '_random_great_feedback_enabled', False):
                 self._clear_trend("direction-reversed")
             elif visual_severe_enabled():
@@ -671,6 +678,8 @@ class NativeLifeFeedback:
             decision = self._observe_signal(kind, signals, state, now)
         self._sniff(now, kind, slow, fast, decision, target_at_entry or target)
         # 视觉回执常晚于方向票。只在新图处理完、反向信号有机会否决后检查一次。
+        if self._followup_enabled and self._visual_evidence is not None and len(self.votes) == 2:
+            self._try_followup_phase(now, signals)
         if self._visual_evidence is not None and self.votes and visual_severe_enabled():
             self._try_severe_recovery(now, signals)
 
@@ -1153,6 +1162,12 @@ class NativeLifeFeedback:
                 self.summary['passive_fast_pair_votes'] += 1
             elif getattr(self.backend, "_random_restore_rows", ()):
                 self.backend.stop_random_great_on_vote(target.action_token, kind.value, observation_s)
+            if self._followup_enabled and self._single_tap_first_effect:
+                if (not pair and not dense and target.input_clock_context is not None
+                        and self._fast_supplement_allowed(target) and self._source_follows_effect(target)):
+                    self._followup_votes.append((target.action_token, target.input_clock_context))
+                else:
+                    self._followup_votes.clear()
             self._counted_vote_records.append(dict(action_token=target.action_token,
                 source='passive-fast-pair' if pair else
                     'dense' if dense else 'deferred' if observed_s is not None else 'ordinary',
@@ -1223,7 +1238,13 @@ class NativeLifeFeedback:
         if _revoke_joint and pending:
             try:
                 direction = 'fast' if getattr(self._phase_status, 'delta_ms', 0) > 0 else 'slow'
-                if self._joint_source == 'severe-one-vote-visual':
+                if self._joint_source == 'followup-two-vote-visual':
+                    base, effect_s, second_s, epoch = self._followup_base
+                    supported = (isinstance(evidence, VisualEvidence) and evidence.epoch == epoch
+                        and evidence.supports_followup(run_id=self._expected_run_id, direction=direction,
+                            now=evidence.end_s, first_vote_s=self._joint_first_vote_s, second_vote_s=second_s,
+                            cumulative_ms=base, effect_s=effect_s))
+                elif self._joint_source == 'severe-one-vote-visual':
                     supported = (isinstance(evidence, VisualEvidence) and evidence.epoch == self._severe_epoch
                         and evidence.supports_severe(run_id=self._expected_run_id, direction=direction,
                             now=evidence.end_s, first_vote_s=self._joint_first_vote_s,
@@ -1272,6 +1293,36 @@ class NativeLifeFeedback:
             self.set_visual_evidence(None)
             return False
         return True
+
+    def _try_followup_phase(self, now, signals):
+        evidence, effect = self._visual_evidence, self._effect_status
+        if (not self._followup_enabled or not self._single_tap_first_effect or self._joint_attempted
+                or effect is None or effect.owner != 'feedback' or effect.request_sequence != 1
+                or effect.feedback_source != 'ordinary-single-tap' or effect.state != 'applied'
+                or self._last_applied_sequence != effect.request_sequence
+                or not isinstance(evidence, VisualEvidence) or self._followup_window is evidence
+                or len(self.votes) != 2 or len(self._followup_votes) != 2):
+            return False
+        first, second = self.votes
+        left, right = self._followup_votes
+        kind = first[0]
+        if (kind is not second[0] or any(value is not kind for value in signals)
+                or not left[0] == first[1] < second[1] == right[0] or left[1] != right[1]
+                or not self._visual_ready(kind, now)):
+            return False
+        # 后台返回的新窗口可能晚于第二票；每个窗口至多核一次，不增加截图或扩大票池。
+        self._followup_window = evidence
+        try:
+            if not evidence.supports_followup(run_id=self._expected_run_id, direction=kind.value,
+                    now=now, first_vote_s=first[2], second_vote_s=second[2],
+                    cumulative_ms=effect.cumulative_phase_ms, effect_s=effect.first_adjusted_due_s):
+                return False
+        except Exception:
+            self.set_visual_evidence(None)
+            return False
+        self._followup_base = (effect.cumulative_phase_ms, effect.first_adjusted_due_s, second[2], evidence.epoch)
+        delta = 30. if kind is TimingFeedback.FAST else -30.
+        return self._submit_visual_phase(now, evidence, delta, followup_sequence=effect.request_sequence)
 
     def _try_severe_recovery(self, now, signals):
         evidence = self._visual_evidence
@@ -1332,28 +1383,32 @@ class NativeLifeFeedback:
         delta = 15. if kind is TimingFeedback.FAST else -15.
         return self._submit_visual_phase(now, evidence, delta)
 
-    def _submit_visual_phase(self, now, evidence, delta, *, severe=False):
+    def _submit_visual_phase(self, now, evidence, delta, *, severe=False, followup_sequence=None):
+        followup = followup_sequence is not None
         tokens, times = tuple(row[1] for row in self.votes), tuple(row[2] for row in self.votes)
         self._joint_attempted = True
         self._joint_first_vote_s = times[0]
-        self._joint_source = 'severe-one-vote-visual' if severe else 'joint-two-vote-visual'
+        self._joint_source = ('followup-two-vote-visual' if followup else
+            'severe-one-vote-visual' if severe else 'joint-two-vote-visual')
         self._joint_request_sequence = self._joint_request_observed_s = None
         self._last_submit_s = now
         # 尝试即消耗本轮票据及视觉趋势，拒绝或过期也不允许靠旧票追发。
         self._clear_trend('joint-phase-attempted', revoke=False)
-        prefix = 'severe' if severe else 'joint'
+        prefix = 'followup' if followup else 'severe' if severe else 'joint'
         self.summary[prefix + '_requests'] += 1
         self.summary['requests'] += 1
         try:
             accepted = self.backend.request_future_phase(delta, now, ordinary_action_tokens=tokens,
                 joint_visual_evidence=evidence, joint_vote_times=times,
-                **({'severe_recovery': True} if severe else {}))
+                **({'followup_sequence': followup_sequence} if followup else
+                   {'severe_recovery': True} if severe else {}))
         except Exception:
             accepted = False
         self.summary[prefix + ('_accepted_requests' if accepted else '_rejected_requests')] += 1
         self.summary['accepted_requests' if accepted else 'rejected_requests'] += 1
         self._event(dict(event=prefix + '-phase-request', timestamp=now, delta_ms=delta, accepted=accepted,
-            visual_residual_ms=evidence.lag_ms - (self._severe_base[0] if severe else 0.),
+            visual_residual_ms=evidence.lag_ms - (self._followup_base[0] if followup else
+                self._severe_base[0] if severe else 0.),
             action_tokens=tokens, vote_times_s=times, visual_end_s=evidence.end_s,
             visual_lag_ms=evidence.lag_ms, visual_bounds_ms=evidence.bounds_ms,
             visual_frame_sequences=evidence.frame_sequences, visual_epoch=evidence.epoch,

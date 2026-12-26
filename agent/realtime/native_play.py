@@ -36,6 +36,7 @@ try:
 except ImportError:
     from device_runtime_guard import NativeRunDeviceClaim, native_clock_trial_enabled, probe_native_boot_identity
 from .runtime_flags import (
+    recovery_guard_enabled,
     visual_joint_enabled,
     visual_severe_enabled,
     native_timing_compensation_enabled,
@@ -268,11 +269,15 @@ class _ExecutionTimingTrace:
 class _WaitCostEstimator:
     """只预测未来等待的常态成本，真实卡顿欠账仍由原始校准器计入。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, allow_burst=True) -> None:
         self._samples: deque[float] = deque(maxlen=64)
+        self._guard_burst = allow_burst and recovery_guard_enabled()
+        self._stable_wait_ms = None
+        self._burst_holds = 0
         self._estimated_ms = 0.0
         self._clipped_count = 0
         self._raw_chunk_wait_ms: float | None = None
+        self.burst_active = False
 
     def observe(self, event: dict[str, object]) -> None:
         command = str(event["command"])
@@ -284,6 +289,7 @@ class _WaitCostEstimator:
     def estimate(
         self, fallback: float, *, raw_chunk_wait_ms: float | None = None,
     ) -> float:
+        self.burst_active = False
         self._raw_chunk_wait_ms = raw_chunk_wait_ms
         self._clipped_count = 0
         if len(self._samples) < 8:
@@ -296,19 +302,37 @@ class _WaitCostEstimator:
         spread = max(1.0, 6.0 * median(abs(value - center) for value in samples))
         bounded = [min(center + spread, max(center - spread, value)) for value in samples]
         self._clipped_count = sum(raw != clipped for raw, clipped in zip(samples, bounded))
-        self._estimated_ms = mean(bounded)
-        return self._estimated_ms
+        predicted = mean(bounded)
+        if self._guard_burst:
+            # 一串调度停顿可能同时拉高窗口中位数和离差。真实超时已按回执计入残差，
+            # 混合窗内仍有足量正常等待时，不把这次停顿再次摊给后续每条命令。
+            base = self._stable_wait_ms
+            if (base is not None and len(samples) == 64 and predicted > max(2., base + 1.)
+                    and sum(v >= max(8., base * 3.) for v in samples) >= 4
+                    and sum(v <= base + .5 for v in samples) >= 16):
+                predicted = base
+                self.burst_active = True
+                self._burst_holds += 1
+            else:
+                self._stable_wait_ms = predicted
+        self._estimated_ms = predicted
+        return predicted
 
     def reset(self) -> None:
         self._samples.clear()
+        self._stable_wait_ms = None
+        self._burst_holds = 0
         self._estimated_ms = 0.0
         self._clipped_count = 0
         self._raw_chunk_wait_ms = None
+        self.burst_active = False
 
     def report(self) -> dict[str, object]:
         return {
             "sample_count": len(self._samples),
             "window_samples": 64,
+            "burst_guard": self._guard_burst,
+            "burst_holds": self._burst_holds,
             "minimum_samples": 8,
             "estimated_wait_ms": self._estimated_ms,
             "raw_chunk_wait_ms": self._raw_chunk_wait_ms,
@@ -998,8 +1022,9 @@ class NativeMinitouchBackend:
         if self._receipt_reader is None:
             raise RuntimeError("Native 模块缺少动作执行回执接口")
         self._calibrator = native_engine.latency_calibrator()
+        self._burst_setter = getattr(self._compiler, 'set_burst_recovery_enabled', None)
         self._wait_cost_estimator = (
-            _WaitCostEstimator()
+            _WaitCostEstimator(allow_burst=self._timing_trial_enabled and callable(self._burst_setter))
             if (
                 False
                 if wait_jitter_trial_enabled is None
@@ -1660,6 +1685,8 @@ class NativeMinitouchBackend:
                 float(expected.used_offsets.wait_ms),
                 raw_chunk_wait_ms=float(offsets.wait_ms),
             )
+            if wait_estimator._guard_burst:
+                self._burst_setter(wait_estimator.burst_active)
         # correction_ms 已用未过滤的实际成本计算：只替换未来预测，不能
         # 擦掉这次真实卡顿，也不能修改已发布切片或本局 Profile 偏移。
         self._compiler.add_residual_ms(correction_ms)
@@ -1734,6 +1761,8 @@ class NativeMinitouchBackend:
         wait_estimator = getattr(self, '_wait_cost_estimator', None)
         if wait_estimator is not None:
             wait_estimator.reset()
+            if wait_estimator._guard_burst:
+                self._burst_setter(False)
         self._chunk_drift_points.clear()
         self._phase_receipts.clear()
         self._feedback_input_history = ()
@@ -2955,6 +2984,8 @@ class NativeMinitouchBackend:
             wait_estimator = getattr(self, "_wait_cost_estimator", None)
             if wait_estimator is not None:
                 wait_estimator.reset()
+                if wait_estimator._guard_burst:
+                    self._burst_setter(False)
             if not bool(self._session.start(*arguments)):
                 self._refresh_session_snapshot()
                 return False
@@ -3663,10 +3694,15 @@ class NativeMinitouchBackend:
     def request_future_phase(self, delta_ms: float, observed_s: float, *, owner: str = "feedback",
                              expected_owner_totals=None, visual_qualification=None,
                              expected_observation_context=None, ordinary_action_tokens=None,
-                             joint_visual_evidence=None, joint_vote_times=None, severe_recovery=False) -> bool:
+                             joint_visual_evidence=None, joint_vote_times=None, severe_recovery=False,
+                             followup_sequence=None) -> bool:
         """非阻塞单槽请求，不等待 owner，也不触碰 C++ 会话。"""
         self._phase_request_rejection_reason = None
-        joint_request = severe_recovery is not False or joint_visual_evidence is not None or joint_vote_times is not None
+        followup = followup_sequence is not None
+        if followup and (severe_recovery is not False or not recovery_guard_enabled()):
+            self._phase_request_rejection_reason = 'followup-disabled-or-conflicting'
+            return False
+        joint_request = followup or severe_recovery is not False or joint_visual_evidence is not None or joint_vote_times is not None
         stop = getattr(self, '_native_input_stop_requested', None)
         if stop is not None and stop.is_set():
             self._phase_request_rejection_reason = "stopped"
@@ -3732,7 +3768,11 @@ class NativeMinitouchBackend:
                     ordinary_action_tokens, joint_vote_times, joint_visual_evidence, owner, severe_step):
                 self._phase_request_rejection_reason = 'severe-evidence-or-vote-untrusted'
                 return False
-            if joint_request and not severe_step and not self._joint_phase_qualified(delta_ms, observed_s,
+            if followup and not self._followup_qualified(delta_ms, observed_s, ordinary_action_tokens,
+                    joint_vote_times, joint_visual_evidence, owner, followup_sequence):
+                self._phase_request_rejection_reason = 'followup-evidence-or-effect-untrusted'
+                return False
+            if joint_request and not severe_step and not followup and not self._joint_phase_qualified(delta_ms, observed_s,
                     ordinary_action_tokens, joint_vote_times, joint_visual_evidence, owner):
                 self._phase_request_rejection_reason = 'joint-evidence-or-votes-untrusted'
                 return False
@@ -3759,7 +3799,8 @@ class NativeMinitouchBackend:
                 if not set(ordinary_action_tokens) <= issued:
                     self._phase_request_rejection_reason = 'ordinary-single-tap-not-executed'
                     return False
-                if not joint_request and getattr(self, '_severe_attempt_count', 0) and any(
+                if not joint_request and (getattr(self, '_severe_attempt_count', 0)
+                        or getattr(self, '_followup_consumed', False)) and any(
                         token in getattr(self, '_joint_consumed_tokens', ()) for token in ordinary_action_tokens):
                     self._phase_request_rejection_reason = 'severe-vote-already-consumed'
                     return False
@@ -3773,13 +3814,15 @@ class NativeMinitouchBackend:
                         self._phase_request_rejection_reason = 'joint-followup-requires-new-three-votes'
                         return False
                 capability = getattr(self._session, 'supports_post_random_display_large_step', None)
-                if (not joint_request or severe_step) and (not callable(capability) or capability() is not True):
+                if (not joint_request or severe_step or followup) and (not callable(capability) or capability() is not True):
                     self._phase_request_rejection_reason = 'ordinary-single-tap-large-step-unavailable'
                     return False
                 initial_step = getattr(self, '_life_feedback_initial_step_ms', DEFAULT_FEEDBACK_INITIAL_STEP_MS)
                 if severe_step:
                     expected = 45. if severe_step == 1 else 30.
                     allowed_steps = {-expected, expected}
+                elif followup:
+                    allowed_steps = {-30., 30.}
                 elif joint_request:
                     allowed_steps = {-15., 15.}
                 elif getattr(self, "_calibration_feedback", False):
@@ -3826,6 +3869,9 @@ class NativeMinitouchBackend:
                 self._phase_slot_visual_qualification = visual_qualification
             self._phase_sequence += 1
             self._phase_slot_joint = (joint_visual_evidence, joint_vote_times, self._phase_sequence) if joint_request else None
+            self._phase_slot_followup = self.phase_effect_snapshot() if followup else None
+            if followup:
+                self._followup_consumed = True
             self._phase_slot_severe = (severe_step, self.phase_owner_cumulative('feedback')) if severe_step else None
             if joint_request and not severe_step:
                 self._joint_consumed_tokens = tuple(ordinary_action_tokens)
@@ -3837,19 +3883,76 @@ class NativeMinitouchBackend:
                 owner=owner,
                 owner_cumulative_phase_ms=self.phase_owner_cumulative(owner),
                 cumulative_phase_ms=self.phase_status_snapshot().cumulative_phase_ms,
-                feedback_source='severe-one-vote-visual' if severe_step else 'joint-two-vote-visual' if joint_request else 'ordinary-single-tap' if simple_request else None,
+                feedback_source='followup-two-vote-visual' if followup else 'severe-one-vote-visual' if severe_step
+                    else 'joint-two-vote-visual' if joint_request else 'ordinary-single-tap' if simple_request else None,
             ), "requested")
             if joint_request:
                 self._phase_events[-1].update(joint_action_tokens=tuple(ordinary_action_tokens),
                     joint_vote_times_s=joint_vote_times, visual_end_s=joint_visual_evidence.end_s,
                     visual_lag_ms=joint_visual_evidence.lag_ms, visual_bounds_ms=joint_visual_evidence.bounds_ms,
                     visual_frame_sequences=joint_visual_evidence.frame_sequences, visual_epoch=joint_visual_evidence.epoch)
+                if followup:
+                    self._phase_events[-1].update(followup_sequence=followup_sequence,
+                        visual_residual_ms=joint_visual_evidence.lag_ms - self._phase_slot_followup.cumulative_phase_ms)
                 if severe_step:
                     self._phase_events[-1].update(severe_step=severe_step)
                     self._severe_used_frames = joint_visual_evidence.frame_sequences
             return True
         finally:
             self._phase_lock.release()
+
+    def _followup_supported(self, effect, delta, times, evidence, now):
+        # 单槽消费时再核对同一份生效回执；不能沿用排队前的旧累计量。
+        try:
+            return (recovery_guard_enabled() and visual_joint_enabled()
+                and effect is not None and effect == self.phase_effect_snapshot()
+                and effect.run_id == self._run_id and effect.owner == 'feedback' and effect.state == 'applied'
+                and effect.feedback_source == 'ordinary-single-tap' and effect.request_sequence == 1
+                and effect.cumulative_phase_ms == effect.delta_ms == self.phase_owner_cumulative('feedback')
+                and self.phase_owner_cumulative('game-clock') == 0
+                and not getattr(self, '_random_great_feedback_disabled_reason', None)
+                and not getattr(self, '_random_great_judgement_suppressed', False)
+                and delta in (-30., 30.) and isinstance(evidence, VisualEvidence)
+                and type(times) is tuple and len(times) == 2
+                and evidence.supports_followup(run_id=self._run_id, direction='fast' if delta > 0 else 'slow',
+                    now=now, first_vote_s=times[0], second_vote_s=times[1],
+                    cumulative_ms=effect.cumulative_phase_ms, effect_s=effect.first_adjusted_due_s))
+        except Exception:
+            return False
+
+    def _followup_qualified(self, delta, observed, tokens, times, evidence, owner, sequence):
+        try:
+            now = self._clock()
+            effect = self.phase_effect_snapshot()
+            if (owner != 'feedback' or not getattr(self, '_simple_single_tap_feedback', False)
+                    or getattr(self, '_calibration_feedback', False)
+                    or type(sequence) is not int or sequence != self._phase_sequence or sequence != 1
+                    or not self._followup_supported(effect, delta, times, evidence, now)
+                    or self.phase_status_snapshot().state != 'applied'
+                    or self.phase_status_snapshot().request_sequence != sequence
+                    or type(observed) not in (float, int) or not evidence.end_s <= observed <= now <= observed + .080
+                    or type(tokens) is not tuple or len(tokens) != 2 or not tokens[0] < tokens[1]
+                    or any(type(token) is not int or token <= 0 or token not in self._observed_action_tokens
+                           for token in tokens)):
+                return False
+            # 仅在已有两票和新视觉窗口时扫描一次有界历史，排除旧切片、双押和缺执行回执的票。
+            issued = {row['action_tokens'][0]: row['actual_s'] for row in self._feedback_tickets.events
+                if row.get('event') == 'ticket-created' and len(row['action_tokens']) == 1}
+            sources = {row.action_token: row for row in self._feedback_input_history if row.action_token in tokens}
+            for token, stamp in zip(tokens, times):
+                source = sources.get(token)
+                if (source is None or source.run_id != self._run_id or token not in issued
+                        or not 0 <= stamp - issued[token] <= .280
+                        or not token >= effect.first_affected_action_token
+                        or not source.chunk_sequence >= effect.first_affected_chunk_sequence
+                        or not 0 <= source.clock_uncertainty_ms <= 1
+                        or not math.isfinite(source.planned_s) or not math.isfinite(source.actual_s)
+                        or min(source.planned_s, source.actual_s - source.clock_uncertainty_ms / 1000)
+                            < effect.first_adjusted_due_s):
+                    return False
+            return True
+        except Exception:
+            return False
 
     def _joint_phase_qualified(self, delta, observed, tokens, times, evidence, owner):
         """联合小步独立核票；普通请求仍只能沿原三票大步资格进入。"""
@@ -4024,7 +4127,11 @@ class NativeMinitouchBackend:
                 reason = "expired"
             elif severe is not None and not self._severe_pending_qualified(severe, joint, sequence, delta_ms, now):
                 reason = 'severe-visual-evidence-expired-or-changed'
-            elif severe is None and joint is not None and (joint[2] != sequence or not visual_joint_enabled() or not isinstance(joint[0], VisualEvidence)
+            elif (joint is not None and getattr(self, '_phase_slot_followup', None) is not None
+                    and (joint[2] != sequence or not self._followup_supported(
+                        self._phase_slot_followup, delta_ms, joint[1], joint[0], now))):
+                reason = 'followup-visual-evidence-expired-or-changed'
+            elif severe is None and joint is not None and getattr(self, '_phase_slot_followup', None) is None and (joint[2] != sequence or not visual_joint_enabled() or not isinstance(joint[0], VisualEvidence)
                     or not joint[0].supports(run_id=self._run_id, direction='fast' if delta_ms > 0 else 'slow',
                         now=now, first_vote_s=joint[1][0])):
                 reason = 'joint-visual-evidence-expired'
@@ -4102,7 +4209,8 @@ class NativeMinitouchBackend:
                     if self._phase_slot is None:
                         return
                     source = self.phase_status_snapshot().feedback_source
-                    if (source == 'severe-one-vote-visual' and abs(delta_ms) in {30., 45.}
+                    if (source == 'followup-two-vote-visual' and abs(delta_ms) == 30.
+                            or source == 'severe-one-vote-visual' and abs(delta_ms) in {30., 45.}
                             or source == 'ordinary-single-tap' and abs(delta_ms) in {30., getattr(
                                 self, '_life_feedback_initial_step_ms', DEFAULT_FEEDBACK_INITIAL_STEP_MS)}):
                         reason = str(self._session.apply_future_phase(delta_ms, contact_available_s, post_random_display_large_step=True))

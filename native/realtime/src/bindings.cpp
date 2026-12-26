@@ -547,6 +547,8 @@ PYBIND11_MODULE(maabangdream_realtime, module) {
         .def("set_rate_correction",
             &TouchScriptCompiler::set_rate_correction,
             py::arg("rate"))
+        .def("set_burst_recovery_enabled",
+            &TouchScriptCompiler::set_burst_recovery_enabled, py::arg("enabled"))
         .def("set_wait_cost_recovery_enabled",
             &TouchScriptCompiler::set_wait_cost_recovery_enabled,
             py::arg("enabled"))
