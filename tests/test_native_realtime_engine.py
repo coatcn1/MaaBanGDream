@@ -2634,6 +2634,9 @@ def test_native_first_chunk_pipeline_distinguishes_host_send_and_device_gaps(
         "future_down_reservations": [],
         "final_chunk": False,
     })
+    assert backend._expected_commands
+    assert [row.publish_start_s for row in backend._expected_commands] == pytest.approx(
+        [clock() - .040] * len(backend._expected_commands))
 
     backend._log_cursor = 0
     backend._playback_observation_started = True
@@ -3579,3 +3582,193 @@ def test_native_device_without_handshake_cannot_confirm_release(monkeypatch):
     assert device.stop_with_deadline(0.05) is False
     assert device.release_diagnostics["release_sequence_confirmed"] is False
     assert device.release_diagnostics["release_sequence_error"] == "invalid-contact-handshake"
+
+
+def _clock_causality_backend(tmp_path, monkeypatch, *, timestamped=True, mapping_offset_s=9.):
+    monkeypatch.delenv('MAABANGDREAM_NATIVE_OBSERVATION_CLOCK_TRIAL', raising=False)
+    path = tmp_path / 'clock-causality.json'
+    path.write_text(json.dumps([
+        {'type': 'BPM', 'beat': 0, 'bpm': 120},
+        *({'type': 'Single', 'beat': beat, 'lane': 3} for beat in (1, 2, 3)),
+    ]), encoding='utf-8')
+    now = [10.]
+    logs = []
+    device = SimpleNamespace(request_reset=lambda: True)
+    if timestamped:
+        device.log_records_since = lambda cursor: (len(logs), logs[cursor:])
+    else:
+        device.logs_since = lambda cursor: (len(logs), [line for line, _ in logs[cursor:]])
+    backend = NativeMinitouchBackend(path, adb_path='unused', serial='unused', device=device,
+        clock=lambda: now[0], life_feedback_enabled=True, timing_trial_enabled=True,
+        observation_clock_trial_enabled=False,
+        session_factory=lambda **kwargs: native_engine.playback_session(
+            publish=lambda _chunk: True, clock=kwargs['clock'],
+            config={'lookahead_s': 10., 'max_queue_s': 10.}))
+    assert backend._session.arm(backend._actions, {})
+    assert backend._session.start(10.)
+    assert backend._session.publish()
+    assert backend._session.report()['sent'] == 3
+    backend._state = backend._session_state = 'running'
+    backend._playback_observation_started = True
+    backend._device_clock_offset_s = mapping_offset_s
+    backend._clock_basis = 'probe-midpoint'
+    backend._clock_uncertainty_ms = .5
+    backend._first_action_anchor_s = 10.
+
+    def feed(sequence, start_ms, *, jump_ms=0., host_delay_ms=0., published=True, reported_extra_ms=0.):
+        events = [(start_ms, start_ms + 100.5, 'w 100'),
+                  (start_ms + 100.5, start_ms + 100.51, 'd 0 400 590 50'),
+                  (start_ms + 100.51, start_ms + 100.52, 'c')]
+        shifted = False
+        for begin, end, command in events:
+            device_begin = begin + (jump_ms if shifted else 0.)
+            device_end = end + jump_ms
+            shifted = True
+            event = {'st': device_begin, 'et': device_end,
+                     'c': device_end - device_begin + (reported_extra_ms if command.startswith('w ') else 0.),
+                     'cmd': command}
+            received = end / 1000 + 9. + .001 + host_delay_ms / 1000
+            logs.append(('jlog ' + json.dumps(event), received))
+            receipt = ({'action_token': sequence, 'planned_engine_s': end / 1000 + 9.,
+                        'action_kind': 'tap', 'command': 'd'},) if command == 'c' else ()
+            backend._expected_commands.append(native_play_module._ExpectedCommand(command, sequence,
+                receipts=receipt, last_in_chunk=command == 'c',
+                used_offsets=native_engine.latency_calibrator().offsets if command == 'c' else None,
+                publish_start_s=start_ms / 1000 + 9. - .001 if published else None))
+        now[0] = logs[-1][1]
+        backend._observe_new_logs()
+
+    return backend, feed, now
+
+
+@requires_native
+def test_clock_forward_jump_cannot_change_future_wait_compensation(tmp_path, monkeypatch):
+    backend, feed, now = _clock_causality_backend(tmp_path, monkeypatch)
+    feed(1, 1000.)
+    trusted = backend._compiler_timing_trial_report()['residual_ms']
+    offsets = dict(backend._last_observed_offsets)
+    assert backend.request_future_phase(15., now[0])
+    feed(2, 1200., jump_ms=2028.)
+    assert backend._compiler_timing_trial_report()['residual_ms'] == pytest.approx(trusted)
+    assert backend._last_observed_offsets == offsets
+    assert backend._session.report()['executed'] == 2
+    assert backend.phase_status_snapshot().state == 'revoked'
+    assert not backend.feedback_input_eligible(now[0])
+    assert not backend.request_future_phase(15., now[0])
+    backend.set_visual_phase_guard(True)
+    assert not backend.request_future_phase(-15., now[0], owner='game-clock')
+    feed(3, 3428.)
+    assert backend._session.report()['executed'] == 3
+    assert len(backend._execution_timing.report()['samples']) == 3
+    assert backend._calibration_chunks == 1
+    backend._state = backend._session_state = 'finished'
+    backend._final_chunk_published = True
+    report = backend.report()
+    assert report['executed_observation_complete']
+    assert not report['absolute_drift_valid']
+    assert report['clock_mapping_failure']['command'] == 'w 100'
+    assert report['clock_mapping_failure']['excess_ms'] > 2000
+    assert report['clock_mapping_failure']['duration_ms'] > 2000
+    assert len([r for r in report['chunk_timing']['records'] if r['event'] == 'clock-mapping-invalid']) == 1
+
+
+@requires_native
+@pytest.mark.parametrize('host_delay_ms,jump_ms,timestamped', [(2028., 2028., True), (0., 25., True), (0., 2028., False)])
+def test_clock_causality_keeps_long_real_wait_jitter_and_legacy_reader(tmp_path, monkeypatch, host_delay_ms, jump_ms, timestamped):
+    backend, feed, _now = _clock_causality_backend(tmp_path, monkeypatch, timestamped=timestamped)
+    feed(1, 1000., jump_ms=jump_ms, host_delay_ms=host_delay_ms)
+    assert backend._calibration_chunks == 1
+    assert backend._calibration_correction_ms == pytest.approx(jump_ms + .52, abs=.001)
+    assert backend._session.report()['executed'] == 1
+    assert backend.report()['clock_mapping_failure'] is None
+
+
+@requires_native
+@pytest.mark.parametrize('offset_s,published', [(9.103, True), (8.897, True), (9., False)])
+def test_clock_causality_respects_separate_clock_origins_and_missing_send_evidence(tmp_path, monkeypatch, offset_s, published):
+    backend, feed, _now = _clock_causality_backend(tmp_path, monkeypatch, mapping_offset_s=offset_s)
+    feed(1, 1000., jump_ms=0. if published else 2028., published=published)
+    assert backend._calibration_chunks == 1
+    assert backend._session.report()['executed'] == 1
+    assert backend.report()['clock_mapping_failure'] is None
+
+
+@requires_native
+def test_clock_envelope_checks_reported_cost_consumed_by_cpp(tmp_path, monkeypatch):
+    backend, feed, _now = _clock_causality_backend(tmp_path, monkeypatch)
+    feed(1, 1000., reported_extra_ms=2028.)
+    assert backend._calibration_chunks == 0
+    assert backend._compiler_timing_trial_report()['residual_ms'] == 0.
+    assert backend._session.report()['executed'] == 1
+    failure = backend.report()['clock_mapping_failure']
+    assert failure['duration_ms'] == pytest.approx(100.5)
+    assert failure['reported_cost_ms'] == pytest.approx(2128.5)
+    assert failure['excess_ms'] > 2000
+
+
+@requires_native
+def test_clock_jump_discards_partial_window_and_retains_applied_phase(tmp_path, monkeypatch):
+    backend, feed, now = _clock_causality_backend(tmp_path, monkeypatch)
+    backend._compiler.add_residual_ms(.75)
+    backend._calibrator.observe({'start_ms': 999., 'end_ms': 999.1,
+        'cost_ms': .1, 'command': 'c'})
+    backend._phase_owner_totals['feedback'] = -45.
+    backend._publish_phase_status(native_play_module.replace(backend.phase_status_snapshot(),
+        owner='feedback', state='applied', request_sequence=1, cumulative_phase_ms=-45.,
+        owner_cumulative_phase_ms=-45., delta_ms=-45.), 'applied')
+    effect = backend.phase_effect_snapshot()
+    feed(1, 1000., jump_ms=2028.)
+    assert backend._calibrator.event_count == 0
+    assert backend._calibration_chunks == 0
+    assert backend._compiler_timing_trial_report()['residual_ms'] == pytest.approx(.75)
+    assert backend.phase_effect_snapshot() is effect
+    assert backend.phase_owner_cumulative('feedback') == -45.
+    assert backend.feedback_observation_snapshot() is None
+    assert backend.clock_relation_snapshot() is None
+    assert backend._phase_receipts == native_play_module.deque()
+    assert not backend._observation_clock_ready(None, now[0])
+
+
+@requires_native
+def test_phase_request_and_consume_recheck_clock_failure_under_owner_lock(tmp_path, monkeypatch):
+    backend, _feed, now = _clock_causality_backend(tmp_path, monkeypatch)
+    assert backend.request_future_phase(15., now[0])
+    sequence = backend.phase_status_snapshot().request_sequence
+    backend._clock_mapping_failure = {'reason': 'device-time-after-host-receipt'}
+    backend._consume_phase_candidate()
+    assert backend._phase_slot is None
+
+
+    assert backend.phase_status_snapshot().terminal_reason == 'clock-mapping-invalid'
+    assert backend.phase_status_snapshot().request_sequence == sequence
+    assert backend.phase_owner_cumulative('feedback') == 0.
+    backend._clock_mapping_failure = None
+
+    class RacingLock:
+        def acquire(self, blocking=True):
+            backend._clock_mapping_failure = {'reason': 'device-time-after-host-receipt'}
+            return True
+
+        def release(self):
+            pass
+
+    backend._phase_lock = RacingLock()
+    assert not backend.request_future_phase(15., now[0])
+    assert backend._phase_request_rejection_reason == 'clock-mapping-invalid'
+    assert backend._phase_slot is None
+
+
+@requires_native
+def test_clock_failure_diagnostics_cannot_interrupt_accepted_execution(tmp_path, monkeypatch):
+    backend, feed, _now = _clock_causality_backend(tmp_path, monkeypatch)
+
+    def fail_diagnostics(*_args, **_kwargs):
+        raise OSError('diagnostics unavailable')
+
+    monkeypatch.setattr(backend, '_record_chunk_timing', fail_diagnostics)
+    feed(1, 1000., jump_ms=2028.)
+    feed(2, 3228.)
+    assert backend._session.report()['executed'] == 2
+    assert backend._compiler_timing_trial_report()['residual_ms'] == 0.
+    assert not backend._expected_commands
+    assert backend._clock_mapping_failure is not None

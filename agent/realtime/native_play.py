@@ -46,6 +46,7 @@ TOUCH_Y = 590.0
 PHOTOGATE_LATENCY_MS = 190.0
 _STARTUP_TIMING_MIN_MS = 8.0
 _STARTUP_TIMING_MAX_MS = 60.0
+_CLOCK_CAUSALITY_MARGIN_MS = 50.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +206,7 @@ class _ExpectedCommand:
     used_offsets: Any | None = None
     publication_clock_key: tuple | None = None
     publication_provenance: tuple | None = None
+    publish_start_s: float | None = None
 
 
 class _ExecutionTimingTrace:
@@ -1181,6 +1183,7 @@ class NativeMinitouchBackend:
         self._device_clock_offset_s: float | None = None
         self._clock_uncertainty_ms: float | None = None
         self._clock_basis = "unavailable"
+        self._clock_mapping_failure: dict[str, object] | None = None
         self._last_device_start_ms: float | None = None
         self._last_device_end_ms: float | None = None
         self._observation_error: str | None = None
@@ -1553,6 +1556,17 @@ class NativeMinitouchBackend:
             self._fail_observation(
                 f"chunk={expected.chunk_sequence} 缺少编译时 offset 快照"
             )
+        if getattr(self, '_clock_mapping_failure', None) is not None:
+            try:
+                self._record_chunk_timing({
+                    'event': 'calibration-skipped', 'sequence': int(expected.chunk_sequence),
+                    'observed_s': self._diagnostic_clock_s(), 'reason': 'clock-mapping-invalid',
+                })
+            except Exception:
+                # 跳过校准的附加记录不能阻断已接受动作的完成记账。
+                pass
+            self._execution_timing.complete_chunk(expected.chunk_sequence)
+            return
         if int(getattr(self._calibrator, "event_count", 0)) <= 0:
             self._fail_observation(
                 f"chunk={expected.chunk_sequence} 没有可校准的命令"
@@ -1630,6 +1644,59 @@ class NativeMinitouchBackend:
             )
             self._compiler.set_rate_correction(self._drift_rate_estimate)
         self._execution_timing.complete_chunk(expected.chunk_sequence)
+
+    def _check_clock_causality(self, event, received_s, *, timestamped, raw_cursor, expected):
+        """单条命令的设备耗时不能超过同切片发送至原始接收的宿主总时长。"""
+        if getattr(self, '_clock_mapping_failure', None) is not None or not timestamped:
+            return
+        published_s = expected.publish_start_s
+        if (any(type(value) not in {int, float} or not math.isfinite(value)
+                for value in (received_s, published_s)) or received_s < published_s):
+            return
+        duration_ms = float(event['end_ms']) - float(event['start_ms'])
+        reported_cost_ms = float(event['cost_ms'])
+        host_elapsed_ms = (received_s - published_s) * 1000
+        excess_ms = max(duration_ms, reported_cost_ms) - host_elapsed_ms
+        if excess_ms <= _CLOCK_CAUSALITY_MARGIN_MS:
+            return
+        # 两端时钟无需对齐；只冻结最后可信的补偿，原始动作回执继续记账。
+        self._clock_mapping_failure = {
+            'reason': 'device-duration-exceeds-host-envelope', 'log_cursor': raw_cursor,
+            'sequence': expected.chunk_sequence, 'command': str(event['command']),
+            'device_start_ms': float(event['start_ms']), 'device_end_ms': float(event['end_ms']),
+            'duration_ms': duration_ms, 'reported_cost_ms': reported_cost_ms,
+            'host_elapsed_ms': host_elapsed_ms,
+            'publish_start_s': float(published_s), 'received_s': float(received_s),
+            'excess_ms': excess_ms, 'margin_ms': _CLOCK_CAUSALITY_MARGIN_MS,
+        }
+        self._calibrator.reset()
+        reset_session = getattr(self._session, 'reset_calibration', None)
+        if callable(reset_session):
+            reset_session()
+        wait_estimator = getattr(self, '_wait_cost_estimator', None)
+        if wait_estimator is not None:
+            wait_estimator.reset()
+        self._chunk_drift_points.clear()
+        self._phase_receipts.clear()
+        self._feedback_input_history = ()
+        self._feedback_input_snapshot = (float('-inf'), float('-inf'))
+        self._feedback_transient_snapshot = (None, None, None, None)
+        self._clock_relation_disabled_reason = 'clock-mapping-invalid'
+        self._clock_relation_samples = ()
+        self._feedback_ticket_disabled_reason = 'clock-mapping-invalid'
+        self._execution_commit_disabled_reason = 'clock-mapping-invalid'
+        self._execution_commits = ()
+        status = self.phase_status_snapshot()
+        self.revoke_future_phase('clock-mapping-invalid', owner=status.owner)
+        self.set_visual_phase_guard(False)
+        try:
+            self._record_chunk_timing(dict(self._clock_mapping_failure,
+                event='clock-mapping-invalid', observed_s=self._diagnostic_clock_s()))
+            safe_print('NativeMinitouch clock_mapping_invalid ' + json.dumps(
+                self._clock_mapping_failure, ensure_ascii=False), flush=True)
+        except Exception:
+            # 失信标记已生效；诊断失败不能中止原谱输入和触点释放。
+            pass
 
     def _observe_new_logs(self) -> None:
         try:
@@ -1798,7 +1865,10 @@ class NativeMinitouchBackend:
                     f"chunk={expected.chunk_sequence} 命令失配："
                     f"expected={expected.command!r} actual={command!r}"
                 )
-            if first_jlog_missing and first_sequence == expected.chunk_sequence:
+            self._check_clock_causality(event, received_s, timestamped=callable(timestamped_reader),
+                raw_cursor=raw_cursor, expected=expected)
+            timing_trusted = getattr(self, '_clock_mapping_failure', None) is None
+            if timing_trusted and first_jlog_missing and first_sequence == expected.chunk_sequence:
                 self._maybe_apply_startup_timing_trial(
                     mapped_start_s, first_window_start_s
                 )
@@ -1806,19 +1876,21 @@ class NativeMinitouchBackend:
             self._observed_commands += 1
             accepted_token = int(expected.receipts[-1]['action_token']) if expected.receipts else None
             input_transaction = None
-            if getattr(self, 'life_feedback_enabled', False) and not getattr(self, '_geometry_input_proof_disabled_reason', None):
+            if (timing_trusted and getattr(self, 'life_feedback_enabled', False)
+                    and not getattr(self, '_geometry_input_proof_disabled_reason', None)):
                 try:
                     input_transaction = self._observe_input_transaction(command, start_ms / 1000, end_ms / 1000,
                         publication_context=(expected.publication_clock_key, expected.publication_provenance))
                 except Exception as exc:
                     self._geometry_input_proof_disabled_reason = 'input-transaction:' + type(exc).__name__
                     self._observed_touch_transaction = None
-            self._calibrator.observe(event)
+            if timing_trusted:
+                self._calibrator.observe(event)
             wait_estimator = getattr(self, "_wait_cost_estimator", None)
-            if wait_estimator is not None:
+            if timing_trusted and wait_estimator is not None:
                 wait_estimator.observe(event)
             observe = getattr(self._session, "observe_minitouch_log", None)
-            if observe is not None:
+            if timing_trusted and observe is not None:
                 observe(event)
             owner_observe_s = None
             if expected.receipts:
@@ -1836,7 +1908,7 @@ class NativeMinitouchBackend:
                     )
                     self._clock_basis = "first-action-relative"
                 actual_s = device_commit_s + self._device_clock_offset_s
-                if self.life_feedback_enabled:
+                if self.life_feedback_enabled and timing_trusted:
                     signed = [(actual_s - float(row["planned_engine_s"])) * 1000
                               for row in expected.receipts]
                     # 一个 commit 只算一个可信样本；双押不能凑足三份证据。
@@ -1883,7 +1955,7 @@ class NativeMinitouchBackend:
                         self._first_action_anchor_s,
                         planned_s, actual_s, float(received_s),
                     )
-                    if (self.life_feedback_enabled and self._clock_basis == "probe-midpoint"
+                    if (timing_trusted and self.life_feedback_enabled and self._clock_basis == "probe-midpoint"
                             and receipt.get("action_kind") in {"tap", "flick"}
                             and receipt.get("command") == "d"):
                         # 只发布已被会话接受的执行回执，消费者不遍历 owner 的可变 deque。
@@ -1892,7 +1964,7 @@ class NativeMinitouchBackend:
                         if len(self._feedback_input_history) == 64:
                             self._feedback_input_history_dropped += 1
                         self._feedback_input_history = (*self._feedback_input_history, source)[-64:]
-                    if self._drift_rate_estimator is not None:
+                    if timing_trusted and self._drift_rate_estimator is not None:
                         self._chunk_drift_points.setdefault(
                             int(expected.chunk_sequence), []
                         ).append((
@@ -2585,6 +2657,8 @@ class NativeMinitouchBackend:
                     sequence, socket_send_begin_s=self._diagnostic_clock_s()
                 )
             publish_start_s = self._diagnostic_clock_s()
+            for record in records:
+                record.publish_start_s = publish_start_s
             publish_success = False
             try:
                 self._device.publish(payload)
@@ -2974,6 +3048,8 @@ class NativeMinitouchBackend:
         self._game_terminal_reason = str(reason) if reason else None
 
     def feedback_input_eligible(self, now: float) -> bool:
+        if getattr(self, '_clock_mapping_failure', None) is not None:
+            return False
         if getattr(self, '_native_clock_trial', False):
             inputs = self._mapped_feedback_inputs(now)
             if not any(source.host_upper_s <= now and 0 <= now - source.host_lower_s <= .6 for source in inputs):
@@ -2988,6 +3064,8 @@ class NativeMinitouchBackend:
         return 0 <= now - transient_at <= .6 and now - release_at >= .15
 
     def feedback_observation_snapshot(self):
+        if getattr(self, '_clock_mapping_failure', None) is not None:
+            return None
         tickets = getattr(self, "_feedback_tickets", None)
         return tickets.snapshot() if tickets is not None and not getattr(self, "_feedback_ticket_disabled_reason", None) else None
 
@@ -3134,6 +3212,8 @@ class NativeMinitouchBackend:
         self._execution_commits = (*getattr(self, '_execution_commits', ()), commit)[-64:]
 
     def _observation_clock_ready(self, snapshot, now):
+        if getattr(self, '_clock_mapping_failure', None) is not None:
+            return False
         # now可能是原图首次观察时刻；采样线程可在其后发布新probe，健康检查另取当前H。
         # 这不改图龄、receipt年龄或请求TTL，避免把合法新probe误判为未来时钟并抬fence。
         current_host = max(now, self._clock())
@@ -3476,6 +3556,9 @@ class NativeMinitouchBackend:
             self._phase_request_rejection_reason = "owner-lock-busy"
             return False
         try:
+            if getattr(self, '_clock_mapping_failure', None) is not None:
+                self._phase_request_rejection_reason = 'clock-mapping-invalid'
+                return False
             if expected_observation_context is not None and not getattr(self, '_native_clock_trial', False):
                 self._phase_request_rejection_reason = 'observation-context-unavailable'
                 return False
@@ -3598,6 +3681,8 @@ class NativeMinitouchBackend:
             reason = None
             if self._phase_closed or self._session_state != "running":
                 reason = "stopped"
+            elif getattr(self, '_clock_mapping_failure', None) is not None:
+                reason = 'clock-mapping-invalid'
             elif sequence <= getattr(self, "_phase_invalidated_sequence", 0):
                 reason = "invalidated-window"
             elif (run_id, self.phase_status_snapshot().owner, sequence) in getattr(
@@ -4096,6 +4181,7 @@ class NativeMinitouchBackend:
             and defaults.get("drift_p95_ms") is not None
             and defaults.get("drift_max_ms") is not None
             and self._clock_basis == "probe-midpoint"
+            and getattr(self, '_clock_mapping_failure', None) is None
             and self._clock_uncertainty_ms is not None
             and self._clock_uncertainty_ms <= 1.0
         )
@@ -4257,6 +4343,8 @@ class NativeMinitouchBackend:
                 else None
             ),
             "clock_basis": self._clock_basis,
+            "clock_mapping_failure": (dict(self._clock_mapping_failure)
+                                      if getattr(self, '_clock_mapping_failure', None) is not None else None),
             "clock_uncertainty_ms": self._clock_uncertainty_ms,
             "execution_timestamp": "commit-end",
             "drift_scope": (
