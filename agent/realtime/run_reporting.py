@@ -69,6 +69,8 @@ def result_report_payload(
         "run_id": context.get("run_id"),
         "song_id": context.get("song_id", "unknown"),
         "song_id_method": context.get("song_id_method", "unknown"),
+        "song_title": context.get("song_title"),
+        "bestdori_song_id": context.get("bestdori_song_id"),
         "started_at": context.get("started_at"),
         "mode": context.get("mode"),
         "difficulty": context.get("difficulty"),
