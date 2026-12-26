@@ -80,7 +80,6 @@ COOPERATIVE_DPI = 240
 COOPERATIVE_GAME_FPS = 60
 COOPERATIVE_RENDER_QUALITY = "standard"
 TEMPLATE_POSITIONS = {
-    "live_entry": (975, 448),
     "room_search": (565, 620),
     "search_private": (545, 493),
     "search_friend": (765, 493),
@@ -523,6 +522,14 @@ class CooperativeLiveFlow:
         name: str,
         threshold: float = 0.90,
     ) -> tuple[int, int, int, int] | None:
+        if name == "live_entry":
+            # 重进与首次入房共用入口模板、搜索范围和阈值，兼容卡片缩放及换位。
+            box = self.pipeline_box(image, "CooperativeLiveEntryTemplate")
+            if self.stopped():
+                raise InterruptedError("用户已停止任务")
+            if box is None or box.w <= 0 or box.h <= 0:
+                return None
+            return box.x, box.y, box.w, box.h
         template = self.templates[name]
         x, y = TEMPLATE_POSITIONS[name]
         padding = 8
@@ -1939,11 +1946,13 @@ class CooperativeLiveFlow:
         )
 
     def navigate_to_cooperative_room_selection(self, origin: str) -> None:
-        """Explicitly recover Home/live-select into cooperative room select."""
+        """从主页或选择演出页重进，只有房间选择页标记能确认送达。"""
         deadline = time.monotonic() + 30.0
         next_home_click_at = 0.0
         stamina_home_allocated = False
         next_entry_click_at = 0.0
+        entry_clicks = 0
+        image = None
         while time.monotonic() < deadline:
             image = self.capture()
             if self.visible(image, "room_search"):
@@ -2002,19 +2011,34 @@ class CooperativeLiveFlow:
                 if now >= next_entry_click_at:
                     x, y, width, height = entry_box
                     self.click((x + width // 2, y + height // 2))
+                    entry_clicks += 1
                     next_entry_click_at = now + 2.0
                     print(
                         "CooperativeLive state=live-select "
-                        "action=open-cooperative-for-next-round",
+                        f"action=open-cooperative-for-next-round box={entry_box} attempt={entry_clicks}",
                         flush=True,
                     )
                 time.sleep(0.35)
                 continue
 
             time.sleep(0.35)
-        raise RuntimeError(
-            "已离开协力结算，但30秒内未能重新进入协力房间选择页"
-        )
+        if self.stopped():
+            raise InterruptedError("用户已停止任务")
+        if self.settings.get("diagnostic_trace") and image is not None:
+            # 入房记录已在恢复前关闭，只保留重进的最后一帧，不额外请求截图。
+            try:
+                path = PROJECT_ROOT / "debug" / "recordings" / (
+                    f"cooperative-reentry-{datetime.now():%Y%m%d-%H%M%S-%f}"
+                ) / "last-frame.png"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if not imwrite_unicode(path, image):
+                    raise OSError("无法编码协力重进画面")
+                print(f"CooperativeLive reentry_timeout_frame={path}", flush=True)
+            except Exception as exc:
+                print(f"CooperativeLive reentry_evidence_warning={exc}", flush=True)
+        detail = (f"已点击协力入口 {entry_clicks} 次，未确认送达"
+                  if entry_clicks else "未识别到协力演出入口")
+        raise RuntimeError(f"30秒内未能重新进入协力房间选择页：{detail}")
 
     def return_to_room_selection(self) -> None:
         deadline = time.monotonic() + POST_SCORE_NAVIGATION_TIMEOUT_SECONDS
