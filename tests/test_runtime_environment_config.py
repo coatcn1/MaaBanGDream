@@ -30,6 +30,24 @@ def test_source_interface_defers_machine_specific_python_path_to_launcher():
     assert interface["agent"]["child_exec"] == "python"
 
 
+def test_only_developer_launcher_enables_visual_joint_feedback_by_default():
+    from agent.realtime.runtime_flags import VISUAL_JOINT_ARG, VISUAL_OBSERVE_ONLY_ARG, VISUAL_SEVERE_ARG
+
+    interface = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
+    assert not {VISUAL_JOINT_ARG, VISUAL_OBSERVE_ONLY_ARG, VISUAL_SEVERE_ARG}.intersection(interface["agent"]["child_args"])
+    launcher = (ROOT / "scripts/launch-mfa.ps1").read_text(encoding="utf-8-sig")
+    assert "[switch]$DisableVisualObservation" in launcher
+    block = launcher.split("if (-not $DisableVisualObservation) {", 1)[1].split("\n}", 1)[0]
+    assert "if ($VisualObserveOnly)" in block
+    assert "if (-not $DisableSevereRecovery)" in block
+    assert f"$agentArgs += '{VISUAL_SEVERE_ARG}'" in block
+    assert f"'{VISUAL_SEVERE_ARG}' -in $deployedAgentArgs" in launcher
+    assert f"$agentArgs += '{VISUAL_JOINT_ARG}'" in block
+    assert f"'{VISUAL_JOINT_ARG}' -in $deployedAgentArgs" in launcher
+    assert f"$agentArgs += '{VISUAL_OBSERVE_ONLY_ARG}'" in block
+    assert f"'{VISUAL_OBSERVE_ONLY_ARG}' -in $deployedAgentArgs" in launcher
+
+
 def test_launcher_generates_machine_local_profile_manager_configuration():
     launch = (ROOT / "scripts/launch-mfa.ps1").read_text(encoding="utf-8")
 

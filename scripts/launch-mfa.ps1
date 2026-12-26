@@ -8,6 +8,14 @@
     [switch]$RegionalLevelDriftTrial,
     [switch]$DisableRegionalLevelDrift,
     [switch]$DisableNativeTimingCompensation,
+    [switch]$DisableVisualObservation,
+    [switch]$VisualObserveOnly,
+    [switch]$DisableSevereRecovery,
+    [switch]$DisableAdaptiveRandomGreat,
+    [switch]$DisableContinuousFast,
+    [switch]$DisableFeedbackPriority,
+    [switch]$DisableEarlyFeedback,
+    [switch]$DisableRecoveryGuard,
     [switch]$VerifyAdbEndpoint
 )
 
@@ -222,6 +230,23 @@ if (Test-Path -LiteralPath $releaseNotes -PathType Leaf) {
 $interface.resource[0].path = @('./resource/resource')
 $interface.agent.child_exec = $python.Replace('\', '/')
 $agentArgs = @($agent.Replace('\', '/'))
+if (-not $DisableAdaptiveRandomGreat) { $agentArgs += '--adaptive-random-great' }
+if (-not $DisableEarlyFeedback) { $agentArgs += '--early-feedback' }
+if (-not $DisableRecoveryGuard) { $agentArgs += '--recovery-guard' }
+if (-not $DisableFeedbackPriority) { $agentArgs += '--feedback-priority' }
+if (-not $DisableContinuousFast) { $agentArgs += '--continuous-fast-feedback' }
+if (-not $DisableVisualObservation) {
+    # 仅开发版显式启用联合判定。禁用优先，回退不改 Profile 或普通三票逻辑。
+    if ($VisualObserveOnly) {
+        $agentArgs += '--visual-observe-only'
+    }
+    else {
+        $agentArgs += '--visual-joint-feedback'
+        if (-not $DisableSevereRecovery) {
+            $agentArgs += '--visual-severe-recovery'
+        }
+    }
+}
 if ($DisableNativeTimingCompensation) {
     $agentArgs += '--disable-native-timing-compensation'
 }
@@ -252,6 +277,18 @@ $deployedAgentArgs = @(
     (Get-Content -LiteralPath $deployedInterface -Raw -Encoding utf8 |
         ConvertFrom-Json).agent.child_args
 )
+if ((('--adaptive-random-great' -in $deployedAgentArgs) -ne (-not $DisableAdaptiveRandomGreat)) -or
+    (('--recovery-guard' -in $deployedAgentArgs) -ne (-not $DisableRecoveryGuard)) -or
+    (('--early-feedback' -in $deployedAgentArgs) -ne (-not $DisableEarlyFeedback)) -or
+    (('--feedback-priority' -in $deployedAgentArgs) -ne (-not $DisableFeedbackPriority)) -or
+    (('--continuous-fast-feedback' -in $deployedAgentArgs) -ne (-not $DisableContinuousFast))) {
+    throw 'Random GREAT or feedback flag mismatch in deployed interface.json'
+}
+if ((('--visual-observe-only' -in $deployedAgentArgs) -ne (-not $DisableVisualObservation -and $VisualObserveOnly)) -or
+    (('--visual-severe-recovery' -in $deployedAgentArgs) -ne (-not $DisableVisualObservation -and -not $VisualObserveOnly -and -not $DisableSevereRecovery)) -or
+    (('--visual-joint-feedback' -in $deployedAgentArgs) -ne (-not $DisableVisualObservation -and -not $VisualObserveOnly))) {
+    throw 'Visual observation flag mismatch in deployed interface.json'
+}
 if (
     -not $DisableNativeTimingCompensation -and
     '--native-timing-trial' -notin $deployedAgentArgs
@@ -366,6 +403,14 @@ finally {
 Write-Host "MFAAvalonia started with MaaBanGDream $($interface.version)"
 Write-Host "Project: $projectRoot"
 Write-Host "Deployment: $MfaRoot"
+Write-Host "Visual observation only: $('--visual-observe-only' -in $deployedAgentArgs)"
+Write-Host "Visual joint feedback: $('--visual-joint-feedback' -in $deployedAgentArgs)"
+Write-Host "Visual severe recovery: $('--visual-severe-recovery' -in $deployedAgentArgs)"
+Write-Host "Adaptive random GREAT: $('--adaptive-random-great' -in $deployedAgentArgs)"
+Write-Host "Recovery guard: $('--recovery-guard' -in $deployedAgentArgs)"
+Write-Host "Early feedback: $('--early-feedback' -in $deployedAgentArgs)"
+Write-Host "Feedback priority: $('--feedback-priority' -in $deployedAgentArgs)"
+Write-Host "Continuous FAST feedback: $('--continuous-fast-feedback' -in $deployedAgentArgs)"
 Write-Host "Conda environment: $EnvironmentName ($python)"
 Write-Host "Ordered startup trial: $([bool]$OrderedStartupTrial)"
 Write-Host "Regional level drift identity enabled: $([bool]$regionalLevelDriftEnabled)"

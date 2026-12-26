@@ -43,14 +43,16 @@ def test_completed_prefetch_survives_processing_delay_only_before_first_successo
     backend.feedback_observation_snapshot = stream.snapshot
     target = receipt(1, 1.)
     stream.publish_receipts([target], published_until_s=2.)
-    stream.observe_commit([target], 1., 1, .5)
+    stream.observe_commit([target], 1., 1, .5, input_start_lower_s=.999,
+        input_clock_context=('test', 0., 'probe-midpoint'))
     sampler.capture_due(1.026)
     sampler.capture_requested(1.026)
     # 截图已在后继判定前完成；消费者延迟至两次后继回执以后才读图。
     for token, actual in ((2, 1.04 if problem == "early-successor" else 1.10), (3, 1.12)):
         row = receipt(token, actual, eligible=False)
         stream.publish_receipts([row], published_until_s=2.)
-        stream.observe_commit([row], actual, 2, .5)
+        stream.observe_commit([row], actual, 2, .5, input_start_lower_s=actual - .001,
+            input_clock_context=('test', 0., 'probe-midpoint'))
     sampler.capture_due(1.13)
     assert sampler._target is not None, "预取图须先消费，不能由处理时刻提前丢票"
     metadata = dict(sequence=1, request_s=1.06, reused=False,

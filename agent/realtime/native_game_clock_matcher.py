@@ -99,22 +99,60 @@ def _batch_assign(hs, ns, aa, h, cc, host):
     return chosen, (counts >= 4) & (lane_count >= 3)
 
 
-def bootstrap(heads, judgements, expected_time_s):
+def _opening_candidates(hs, ns, checkpoint):
+    # 跨透视参数复用同轨候选。只分批物化有效组合，避免密集谱面产生大矩阵。
+    lanes = {x['lane']: [n.time_s for n in ns if n.lane == x['lane']] for x in hs}
+    pairs = ((x['y'], y['y'], t, t - u) for x, y in itertools.combinations(hs, 2)
+             for t in lanes[x['lane']] for u in lanes[y['lane']])
+    chunks = []
+    while True:
+        checkpoint()
+        rows = list(itertools.islice(pairs, _BOOTSTRAP_BATCH_SIZE))
+        if not rows:
+            return chunks
+        if len(chunks) == 8:
+            # 超密画面跳过整张，不允许只保留部分候选后误判为唯一解。
+            return []
+        chunks.append(np.asarray(rows, dtype=np.float64).T)
+
+
+def _active_seeds(chunks, h, host, checkpoint):
+    # 与 _batch_assign 完全相同的时域限制提前到指派前，保留原始顺序与歧义竞争。
+    for y1, y2, start, diff in chunks:
+        checkpoint()
+        den = 1 / (y1 - h) - 1 / (y2 - h)
+        a = np.divide(diff, den, out=np.zeros_like(diff), where=np.abs(den) >= 1e-8)
+        c = start - a / (y1 - h)
+        mask = (a > 150) & (a < 1500) & (np.abs(c + a / (590 - h) - host) <= .3)
+        if mask.any():
+            yield a[mask], c[mask]
+
+
+def bootstrap(heads, judgements, expected_time_s, *, checkpoint=None):
     hs, ns = prepare(heads, judgements, expected_time_s)
     if not 4 <= len(hs) <= 16 or not ns or not _depth_supported(x['y'] for x in hs):
         return evaluate([])
+    chunks = _opening_candidates(hs, ns, checkpoint) if checkpoint is not None else None
+    if chunks == []:
+        return evaluate([])
     unique = {}
     for h in np.arange(-300, 50.01, 2.0):
+        if checkpoint is not None:
+            checkpoint()
         pending = []
         refined_seen = set()
 
-        def consume():
-            if not pending:
+        def consume(active=None):
+            if checkpoint is not None:
+                checkpoint()
+            if active is None and not pending:
                 return
             # 单批最多 2048 个候选，不广播全部候选与所有音符头的笛卡尔积。
-            values = np.asarray(pending, dtype=np.float64)
-            chosen, keep = _batch_assign(hs, ns, values[:, 0], h, values[:, 1], expected_time_s)
+            aa, cc = np.asarray(pending, dtype=np.float64).T if active is None else active
+            chosen, keep = _batch_assign(hs, ns, aa, h, cc, expected_time_s)
             for row in np.flatnonzero(keep):
+                if checkpoint is not None:
+                    checkpoint()
                 assignment = tuple((i, int(n)) for i, n in enumerate(chosen[row]) if n >= 0)
                 if assignment in refined_seen:
                     continue
@@ -131,6 +169,10 @@ def bootstrap(heads, judgements, expected_time_s):
                         unique[key] = refined
             pending.clear()
 
+        if chunks is not None:
+            for active in _active_seeds(chunks, h, expected_time_s, checkpoint):
+                consume(active)
+            continue
         for i, j in itertools.combinations(range(len(hs)), 2):
             den = 1 / (hs[i]['y'] - h) - 1 / (hs[j]['y'] - h)
             if abs(den) < 1e-08:
@@ -149,12 +191,14 @@ def bootstrap(heads, judgements, expected_time_s):
     return evaluate(ranked)
 
 
-def match(heads, judgements, expected_time_s, projection):
+def match(heads, judgements, expected_time_s, projection, *, checkpoint=None):
     hs, ns = prepare(heads, judgements, expected_time_s)
     host = expected_time_s
     cs = []
     a, h = (projection['a'], projection['h'])
     for x in hs:
+        if checkpoint is not None:
+            checkpoint()
         for n in ns:
             if n.lane == x['lane']:
                 c = n.time_s - a / (x['y'] - h)
@@ -175,10 +219,11 @@ def match(heads, judgements, expected_time_s, projection):
 
 def extract_heads(im):
     hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)
+    highlights = cv2.inRange(hsv, np.array((0, 0, 235)), np.array((179, 90, 255)))
     found = []
     for kind, lo, hi in [('cyan', (80, 45, 215), (112, 255, 255)), ('green', (38, 65, 210), (81, 255, 255)), ('pink', (135, 65, 210), (179, 255, 255))]:
         colour = cv2.inRange(hsv, np.array(lo), np.array(hi))
-        mask = cv2.bitwise_or(colour, cv2.inRange(hsv, np.array((0, 0, 235)), np.array((179, 90, 255))))
+        mask = cv2.bitwise_or(colour, highlights)
         mask[:95] = 0
         mask[565:] = 0
         opened = np.zeros_like(mask)
@@ -214,15 +259,57 @@ def extract_heads(im):
     return heads
 
 
-def aggregate_bootstrap(frame_inputs, judgements, *, seed_results=None):
+def _fit_observer_projection(seeds, checkpoint):
+    # 每帧独立截距。对帧内数据减均值后只需拟合一个共同斜率，
+    # 一次批量评估全部 351 个透视参数，避免开场反复调用小矩阵分解。
+    grid = np.arange(-300., 51.)
+    numerator = np.zeros_like(grid)
+    denominator = np.zeros_like(grid)
+    frames = []
+    count = 0
+    for _, best in seeds:
+        checkpoint()
+        y, due = np.asarray([(p['head_y'], p['due_s']) for p in best['pairs']], dtype=np.float64).T
+        x = 1. / (y - grid[:, None])
+        mx, mt = x.mean(axis=1), due.mean()
+        x -= mx[:, None]
+        due -= mt
+        numerator += (x * due).sum(axis=1)
+        denominator += (x * x).sum(axis=1)
+        frames.append((x, due, mx, mt))
+        count += len(y)
+    checkpoint()
+    if not np.all(denominator > 0):
+        return None
+    a = numerator / denominator
+    squared = sum(((due - a[:, None] * x) ** 2).sum(axis=1) for x, due, _, _ in frames)
+    rms = np.sqrt(squared / count)
+    i = int(rms.argmin())
+    valid = np.flatnonzero((rms <= .012) & (a > 150) & (a < 1500))
+    return dict(a=float(a[i]), h=float(grid[i]), rms_s=float(rms[i]),
+                frame_intercepts=[float(mt - a[i] * mx[i]) for _, _, mx, mt in frames],
+                family=[dict(a=float(a[j]), h=float(grid[j])) for j in valid])
+
+
+def aggregate_bootstrap(frame_inputs, judgements, *, seed_results=None, checkpoint=None):
+    work = {'checkpoint': checkpoint} if checkpoint is not None else {}
     seeds = []
     for index, frame in enumerate(frame_inputs):
-        result = (bootstrap(frame['heads'], judgements, frame['host_estimate_s'])
+        result = (bootstrap(frame['heads'], judgements, frame['host_estimate_s'], **work)
                   if seed_results is None else seed_results[index])
         if result['status'] == 'matched':
             seeds.append((frame, result['best']))
     if len(seeds) < 3:
         return dict(status='unknown', reason='insufficient-bootstrap-frames', seeds=len(seeds))
+    best = _fit_observer_projection(seeds, checkpoint) if checkpoint is not None else _fit_reference_projection(seeds)
+    if best is None:
+        return dict(status='unknown', reason='degenerate-projection', seeds=len(seeds))
+    checks = [match(frame['heads'], judgements, frame['host_estimate_s'], best, **work) for frame, _ in seeds]
+    ok = all((check['status'] == 'matched' for check in checks)) and best['rms_s'] <= 0.012
+    return dict(status='matched' if ok else 'unknown', projection=best, seeds=len(seeds), checks=checks)
+
+
+def _fit_reference_projection(seeds):
     candidates = []
     # 各帧拥有独立平移，透视参数跨新帧共享；基准冻结后不再拟合透视。
     for h in np.arange(-300, 50.01, 1.0):
@@ -244,9 +331,7 @@ def aggregate_bootstrap(frame_inputs, judgements, *, seed_results=None):
     family = [dict(a=z['a'], h=z['h']) for z in candidates
               if z['rms_s'] <= .012 and 150 < z['a'] < 1500]
     best['family'] = family
-    checks = [match(frame['heads'], judgements, frame['host_estimate_s'], best) for frame, _ in seeds]
-    ok = all((check['status'] == 'matched' for check in checks)) and best['rms_s'] <= 0.012
-    return dict(status='matched' if ok else 'unknown', projection=best, seeds=len(seeds), checks=checks)
+    return best
 
 
 class NativeGameClockMatcher:
@@ -259,6 +344,7 @@ class NativeGameClockMatcher:
         self.opening = deque(maxlen=6)
         self.projection = None
         self.baseline_interval = None
+        self.median_baseline_interval = None
         self.baseline_lag = None
         self.calibration_report = {}
         self.baseline_models = []
@@ -268,6 +354,7 @@ class NativeGameClockMatcher:
         if full:
             self.projection = None
             self.baseline_interval = None
+            self.median_baseline_interval = None
             self.baseline_lag = None
             self.calibration_report = {}
             self.baseline_models = []
@@ -278,7 +365,19 @@ class NativeGameClockMatcher:
         intercept = float(np.median([pair['due_s'] - a / (pair['head_y'] - h) for pair in pairs]))
         return intercept + a / (590 - h)
 
-    def observe(self, image, request_s, observed_s, anchor_s, clock_view=None):
+    @staticmethod
+    def _family_times(pairs, family):
+        # 每个投影都用原来的音符指派，按模型逐行取中位，避免逐模型调用 NumPy。
+        ah = np.asarray([(model['a'], model['h']) for model in family], dtype=np.float64)
+        a, h = ah[:, 0], ah[:, 1]
+        due, y = np.asarray([(pair['due_s'], pair['head_y']) for pair in pairs], dtype=np.float64).T
+        return np.median(due - a[:, None] / (y - h[:, None]), axis=1) + a / (590 - h)
+
+    def observe(self, image, request_s, observed_s, anchor_s, clock_view=None, *, checkpoint=None):
+        # 只有旁观实例显式传入协作式预算；旧控制器默认不改变计算或调度语义。
+        work = {'checkpoint': checkpoint} if checkpoint is not None else {}
+        if checkpoint is not None:
+            checkpoint()
         if self.chart is None:
             env = self.environment
             if (env is None or tuple(getattr(env, 'resolution', ())) != (1280, 720)
@@ -302,10 +401,12 @@ class NativeGameClockMatcher:
         # 候选搜索先验和最终 lag/bounds 共用冻结 E 域，不能只在输出扣一个 scalar。
         host = (capture_lower_s + capture_upper_s) / 2 - anchor_s + self.chart.start_time_s
         heads = extract_heads(image)
+        if checkpoint is not None:
+            checkpoint()
         if self.projection is None:
-            if observed_s - anchor_s > 8:
+            if observed_s - anchor_s > (12 if checkpoint is not None and self.opening else 8):
                 return {'status': 'unknown', 'reason': 'opening-calibration-unavailable'}
-            result = bootstrap(heads, self.chart.judgements, host)
+            result = bootstrap(heads, self.chart.judgements, host, **work)
             if result['status'] != 'matched':
                 return {'status': 'unknown', 'reason': 'opening-ambiguous-or-insufficient'}
             # 种子与自产帧一起受六帧上限和 reset 管理，不另建全谱面内容缓存。
@@ -315,7 +416,7 @@ class NativeGameClockMatcher:
             if len(self.opening) < 3:
                 return {'status': 'unknown', 'reason': 'opening-needs-multiple-frames'}
             joint = aggregate_bootstrap(list(self.opening), self.chart.judgements,
-                                        seed_results=[frame['bootstrap_seed'] for frame in self.opening])
+                                        seed_results=[frame['bootstrap_seed'] for frame in self.opening], **work)
             if joint['status'] != 'matched':
                 return {'status': 'unknown', 'reason': 'opening-inconsistent'}
             bounds, lags = ([], [])
@@ -329,10 +430,24 @@ class NativeGameClockMatcher:
                 return {'status': 'unknown', 'reason': 'opening-capture-inconsistent'}
             self.projection = joint['projection']
             self.baseline_interval = (min((lo for lo, hi in bounds)), max((hi for lo, hi in bounds)))
+            # 基准点本身取多帧中位数。逐端点取中位得到同一统计量的包络，
+            # 另保留旧全帧外包络，模型族误差仍完整叠加，不假设各帧误差独立。
+            self.median_baseline_interval = tuple(float(np.median(side)) for side in zip(*bounds))
             self.baseline_lag = float(np.median(lags))
-            self.baseline_models = [(projection, float(np.median([frame['host_estimate_s'] - self._game_for_pairs(check['best']['pairs'], projection) for frame, check in zip(self.opening, joint['checks'])]))) for projection in self.projection['family']]
+            family = self.projection['family']
+            models = []
+            if checkpoint is not None and family:
+                estimates = []
+                for frame, check in zip(self.opening, joint['checks']):
+                    checkpoint()
+                    estimates.append(frame['host_estimate_s'] - self._family_times(check['best']['pairs'], family))
+                models = list(zip(family, np.median(estimates, axis=0).tolist()))
+            else:
+                for projection in family:
+                    models.append((projection, float(np.median([frame['host_estimate_s'] - self._game_for_pairs(check['best']['pairs'], projection) for frame, check in zip(self.opening, joint['checks'])]))))
+            self.baseline_models = models
             self.calibration_report = {'frames': len(self.opening), 'projection': self.projection, 'baseline_interval_s': self.baseline_interval, 'baseline_lag_s': self.baseline_lag}
-        result = match(heads, self.chart.judgements, host, self.projection)
+        result = match(heads, self.chart.judgements, host, self.projection, **work)
         if result['status'] != 'matched':
             return {'status': 'unknown', 'reason': 'ambiguous-or-insufficient-heads'}
         game = result['best']['game_time_s']
@@ -340,11 +455,24 @@ class NativeGameClockMatcher:
         lo = capture_lower_s - anchor_s + self.chart.start_time_s - game_hi - self.baseline_interval[1]
         hi = capture_upper_s - anchor_s + self.chart.start_time_s - game_lo - self.baseline_interval[0]
         relative = host - game - self.baseline_lag
-        alternatives = [host - self._game_for_pairs(result['best']['pairs'], projection) - baseline for projection, baseline in self.baseline_models]
+        alternatives = []
+        if checkpoint is not None and self.baseline_models:
+            checkpoint()
+            family, baselines = zip(*self.baseline_models)
+            alternatives = (host - self._family_times(result['best']['pairs'], family) - baselines).tolist()
+        else:
+            for projection, baseline in self.baseline_models:
+                alternatives.append(host - self._game_for_pairs(result['best']['pairs'], projection) - baseline)
         if alternatives:
             lo += min(0, min(alternatives) - relative)
             hi += max(0, max(alternatives) - relative)
-        return {'status': 'matched', 'relative_lag_ms': (host - game - self.baseline_lag) * 1000, 'capture_bounds_ms': (lo * 1000, hi * 1000), 'match': result['best']}
+        measured = {'status': 'matched', 'relative_lag_ms': relative * 1000,
+                    'capture_bounds_ms': (lo * 1000, hi * 1000), 'match': result['best']}
+        if checkpoint is not None and self.median_baseline_interval is not None:
+            low = lo + self.baseline_interval[1] - self.median_baseline_interval[1]
+            high = hi + self.baseline_interval[0] - self.median_baseline_interval[0]
+            measured['median_capture_bounds_ms'] = (min(low, relative) * 1000, max(high, relative) * 1000)
+        return measured
 
     def report(self):
         # 开场搜索最多351个h候选；仅复制已冻结结果，不重算几何或参与纠偏。

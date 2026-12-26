@@ -401,10 +401,10 @@ def prepare_native_for_settings_gate(
         from .native_play import NativeMinitouchBackend
 
         backend_factory = NativeMinitouchBackend
-    # 单人正式局复用已冻结的反馈选项；两条依赖同时交给同一预武装后端，
-    # 避免正式启动时再读环境而切换模型。其他模式保留原显式试验入口。
+    # 单人正式与校准排练复用已冻结的反馈选项；校准正式仍隔离本局反馈，
+    # 避免验证阶段改变待验收的时序。其他模式保留原显式试验入口。
     solo_feedback_options = {}
-    if (str(getattr(live_run, "mode", "")) == "formal"
+    if (str(getattr(live_run, "mode", "")) in {"formal", "calibration-rehearsal"}
             and bool(runtime_options.get("native_life_feedback_enabled", False))):
         solo_feedback_options = {
             "observation_clock_trial_enabled": True,
@@ -438,7 +438,8 @@ def prepare_native_for_settings_gate(
                                     and str(getattr(live_run, "mode", "")) in {"cooperative", "versus"}),
         life_feedback_enabled=(bool(runtime_options.get("native_life_feedback_enabled", False))
                                and str(getattr(live_run, "mode", "")) in {
-                                   "formal", "challenge", "cooperative", "versus", "continuous", "medley"}),
+                                   "formal", "challenge", "cooperative", "versus", "continuous", "medley",
+                                   "calibration-rehearsal"}),
         **solo_feedback_options,
     )
     backend = None

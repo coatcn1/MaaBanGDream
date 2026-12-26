@@ -27,6 +27,60 @@ def feature(image):
     return np.where(span>=40,np.maximum(0,np.minimum(value[:,:,0],value[:,:,2])-value[:,:,1])/np.maximum(span,1),0)
 
 
+def calibration_good_visible(image) -> bool:
+    """只确认归一画面固定判定位置的完整 GOOD，不提供普通判定分类。"""
+    if (not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3)
+            or image.dtype != np.uint8):
+        return False
+    hsv = cv2.cvtColor(image[482:534, 546:734], cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, (25, 100, 110), (83, 255, 255))
+    count, labels, stats, centres = cv2.connectedComponentsWithStats(mask)
+    components = sorted((label for label in range(1, count) if stats[label, 4] >= 40),
+                        key=lambda label: stats[label, 0])
+    if len(components) != 4:
+        return False
+    glyphs = []
+    # 固定中心容许文字自身的弹出缩放，不搜索画面上的绿色音符。
+    for index, label in enumerate(components):
+        x, y, width, height, area = stats[label]
+        cx, cy = centres[label]
+        if (not 28 <= width <= 41 or not 29 <= height <= 41 or not 450 <= area <= 900
+                or abs(cx - (36, 73, 114, 153)[index]) > 9 or not 27 <= cy <= 35
+                or not .38 <= area / (width * height) <= .72):
+            return False
+        glyph = (labels[y:y + height, x:x + width] == label).astype(np.uint8) * 255
+        contours, hierarchy = cv2.findContours(glyph, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        holes = [contour for contour, relation in zip(contours, hierarchy[0]) if relation[3] >= 0]
+        if len(holes) != (0 if index == 0 else 1):
+            return False
+        if holes:
+            hx, hy, hw, hh = cv2.boundingRect(holes[0])
+            if (not .23 <= cv2.contourArea(holes[0]) / (width * height) <= .40
+                    or not .45 <= hw / width <= .72 or not .60 <= hh / height <= .88
+                    or abs((hx + hw / 2) / width - .5) > .12
+                    or abs((hy + hh / 2) / height - .5) > .13):
+                return False
+        # 分区笔画确认 G 的右上开口和右下横笔、O 的环及 D 的左竖边。
+        normal = cv2.resize(glyph.astype(np.float32) / 255, (32, 32))
+        grid = normal.reshape(4, 8, 4, 8).mean(axis=(1, 3))
+        if index == 0:
+            if (min(grid[1:3, 0]) < .75 or grid[1, 3] > .38
+                    or grid[2, 3] < .75 or grid[2, 2] < .30
+                    or min(grid[0, 1:3]) < .65 or grid[3, 1] < .60):
+                return False
+        elif index in (1, 2):
+            if (min(grid[1:3, 0]) < .70 or min(grid[1:3, 3]) < .70
+                    or max(grid[1:3, 1:3].flat) > .30
+                    or min(grid[0, 1:3]) < .65 or min(grid[3, 1:3]) < .40
+                    or max(grid[0, (0, 3)]) > .60):
+                return False
+        elif min(grid[:, 0]) < .75 or max(grid[1:3, 1]) > .15:
+            return False
+        glyphs.append(normal)
+    # 两个 O 同时出现但形状互不相干，也不能当成完整文字。
+    return bool(np.mean(np.abs(glyphs[1] - glyphs[2])) <= .12)
+
+
 class OrdinaryVisualExtractor:
     def __init__(self, asset_root=None):
         self.templates={}

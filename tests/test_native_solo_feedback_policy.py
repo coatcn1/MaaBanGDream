@@ -38,11 +38,13 @@ def test_enabled_solo_formal_prearm_selects_both_clock_and_direction_window(tmp_
                                   "rehearsal", "calibration-formal", "calibration-rehearsal", "unknown"])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_other_routes_keep_existing_environment_selection(tmp_path, mode, enabled):
-    if mode == "formal" and enabled:
-        return
     options = _prepare(tmp_path, mode, enabled)
-    assert "observation_clock_trial_enabled" not in options
-    assert "visual_refresh_enabled" not in options
+    if enabled and mode in {"formal", "calibration-rehearsal"}:
+        assert options["observation_clock_trial_enabled"] is True
+        assert options["visual_refresh_enabled"] is True
+    else:
+        assert "observation_clock_trial_enabled" not in options
+        assert "visual_refresh_enabled" not in options
 
 
 @pytest.mark.parametrize("initial", [False, True])

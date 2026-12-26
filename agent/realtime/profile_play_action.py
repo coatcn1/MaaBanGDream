@@ -3683,9 +3683,8 @@ class RealtimeProfilePlay(CustomAction):
                     lambda: context.tasker.stopping,
                     before_input=lambda: _fresh_foreground_controller(context),
                     timeout_seconds=180.0,
-                    pggbm_read_timeout_seconds=(
-                        None if params.get("calibration_report") else RESULT_JUDGEMENT_READ_TIMEOUT_SECONDS
-                    ),
+                    # 校准也只在成绩页短时复读，缺少可信成绩时保留当前校准阶段。
+                    pggbm_read_timeout_seconds=RESULT_JUDGEMENT_READ_TIMEOUT_SECONDS,
                     expected_notes=(
                         selected_chart.expected_notes
                         if selected_chart is not None else None
@@ -3889,7 +3888,7 @@ class RealtimeProfilePlay(CustomAction):
                 f"good={result_data.good} bad={result_data.bad} miss={result_data.miss} "
                 f"fast={result_data.fast} slow={result_data.slow} "
                 f"timing_offset={timing_offset_ms}"
-                f"->{effective_timing_offset_ms}->{suggestion}",
+                f"->{effective_timing_offset_ms}->{stable_payload['suggested_timing_offset_ms']}",
                 flush=True,
             )
             # 正式演奏（非排练/校准）在结算稳定后把建议写回 Profile，

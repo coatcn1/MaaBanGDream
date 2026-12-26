@@ -309,7 +309,7 @@ def test_settings_prearm_success_arms_waits_and_caches_exact_key(tmp_path, initi
 @pytest.mark.parametrize("mode,enabled", [
     ("formal", True), ("challenge", True), ("cooperative", True),
     ("continuous", True), ("medley", True), ("rehearsal", False),
-    ("calibration", False), ("calibration-formal", False), ("calibration-rehearsal", False),
+    ("calibration", False), ("calibration-formal", False), ("calibration-rehearsal", True),
     ("unknown", False), (None, False),
 ])
 def test_experimental_options_only_enable_feedback_for_formal_modes(tmp_path, mode, enabled):
@@ -326,6 +326,9 @@ def test_experimental_options_only_enable_feedback_for_formal_modes(tmp_path, mo
         manager=NativePrearmManager(timer_factory=TimerFactory()),
     )
     assert constructed[0]["life_feedback_enabled"] is enabled
+    solo_feedback = enabled and mode in {"formal", "calibration-rehearsal"}
+    assert constructed[0].get("observation_clock_trial_enabled", False) is solo_feedback
+    assert constructed[0].get("visual_refresh_enabled", False) is solo_feedback
     assert constructed[0]["wait_jitter_trial_enabled"] is True
     assert "early_start_enabled" not in constructed[0]
 

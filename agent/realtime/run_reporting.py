@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .calibration_offset import rehearsal_suggestion
 from .engine import EngineStats
 from .live_session import (
     LiveRunContext,
@@ -123,6 +124,12 @@ def result_report_payload(
     }
     if result is not None:
         payload.update(result.to_dict())
+        if valid and mode == "calibration-rehearsal" and payload["engine_mode"] == "native" and stats.completed:
+            try:
+                rehearsal_suggestion(payload, result, timing_offset_ms)
+            except ValueError as exc:
+                # 仍保存成绩和执行证据，由校准会话决定是否可以继续正式验证。
+                payload.update(suggested_timing_offset_ms=None, calibration_offset_error=str(exc))
     if reason is not None:
         payload["reason"] = reason
     return payload

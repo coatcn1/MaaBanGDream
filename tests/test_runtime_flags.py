@@ -24,12 +24,95 @@ from agent.realtime.runtime_flags import (
 
 @pytest.fixture(autouse=True)
 def isolated_runtime_store(monkeypatch, tmp_path):
+    monkeypatch.setattr(runtime_flags, "_visual_observe_only", False)
+    monkeypatch.setattr(runtime_flags, "_visual_joint", False)
+    monkeypatch.setattr(runtime_flags, "_visual_severe", False)
+    monkeypatch.setattr(runtime_flags, "_adaptive_random_great", False)
+    monkeypatch.setattr(runtime_flags, "_continuous_fast", False)
+    monkeypatch.setattr(runtime_flags, "_feedback_priority", False)
+    monkeypatch.setattr(runtime_flags, "_early_feedback", False)
+    monkeypatch.setattr(runtime_flags, "_recovery_guard", False)
     monkeypatch.setattr(runtime_flags, "_native_timing_trial_enabled", runtime_flags._native_timing_trial_enabled)
     monkeypatch.setattr(chart_repository, "_regional_level_drift_trial_configured", None)
     monkeypatch.delenv(chart_repository.REGIONAL_LEVEL_DRIFT_TRIAL_ENV, raising=False)
     store = RealtimeProfileStore(tmp_path)
     monkeypatch.setattr(runtime_flags, "RealtimeProfileStore", lambda root: store)
     return store
+
+
+@pytest.mark.parametrize("args,expected", [
+    ([], False), (["--visual-joint-feedback"], True),
+    (["--visual-joint-feedback", "--visual-observe-only"], False),
+])
+def test_joint_requires_explicit_opt_in_and_observation_wins(args, expected):
+    assert configure_agent_runtime_flags(args)["visual_joint"] is expected
+    assert runtime_flags.visual_joint_enabled() is expected
+    configure_agent_runtime_flags([])
+    assert not runtime_flags.visual_joint_enabled()
+
+
+@pytest.mark.parametrize("args,expected", [
+    ([], False), (["--visual-severe-recovery"], False), (["--visual-joint-feedback"], False),
+    (["--visual-joint-feedback", "--visual-severe-recovery"], True),
+    (["--visual-joint-feedback", "--visual-severe-recovery", "--visual-observe-only"], False),
+])
+def test_severe_requires_both_development_flags(args, expected):
+    assert configure_agent_runtime_flags(args)["visual_severe"] is expected
+    assert runtime_flags.visual_severe_enabled() is expected
+    configure_agent_runtime_flags([])
+    assert not runtime_flags.visual_severe_enabled()
+
+
+def test_visual_observation_is_process_local_and_independent_of_timing(monkeypatch):
+    monkeypatch.setenv("MAABANGDREAM_VISUAL_OBSERVE_ONLY", "1")
+    assert configure_agent_runtime_flags([])["visual_observe_only"] is False
+    flags = configure_agent_runtime_flags(
+        ["--visual-observe-only", DISABLE_NATIVE_TIMING_COMPENSATION_ARG]
+    )
+    assert flags["visual_observe_only"] is True
+    assert runtime_flags.visual_observe_only_enabled()
+    assert not native_timing_compensation_enabled()
+    configure_agent_runtime_flags([])
+    assert not runtime_flags.visual_observe_only_enabled()
+
+
+@pytest.mark.parametrize("great,fast", [(False, False), (True, False), (False, True), (True, True)])
+def test_development_feedback_switches_are_independent(great, fast):
+    args = ["--adaptive-random-great"] if great else []
+    if fast:
+        args.append("--continuous-fast-feedback")
+    flags = configure_agent_runtime_flags(args)
+    assert runtime_flags.adaptive_random_great_enabled() is flags["adaptive_random_great"] is great
+    assert runtime_flags.continuous_fast_enabled() is flags["continuous_fast"] is fast
+    configure_agent_runtime_flags([])
+    assert not runtime_flags.adaptive_random_great_enabled()
+    assert not runtime_flags.continuous_fast_enabled()
+    assert not runtime_flags.feedback_priority_enabled()
+
+
+def test_recovery_guard_requires_explicit_launch_flag():
+    assert not runtime_flags.configure_agent_runtime_flags([])['recovery_guard']
+    try:
+        assert runtime_flags.configure_agent_runtime_flags(['--recovery-guard'])['recovery_guard']
+        assert runtime_flags.recovery_guard_enabled()
+    finally:
+        runtime_flags.configure_agent_runtime_flags([])
+
+
+def test_early_feedback_requires_explicit_agent_argument():
+    assert not configure_agent_runtime_flags([])["early_feedback"]
+    assert configure_agent_runtime_flags(["--early-feedback"])["early_feedback"]
+    assert runtime_flags.early_feedback_enabled()
+    configure_agent_runtime_flags(["--feedback-priority"])
+    assert not runtime_flags.early_feedback_enabled()
+
+
+def test_feedback_priority_is_opt_in_without_enabling_other_candidates():
+    flags = configure_agent_runtime_flags(["--feedback-priority"])
+    assert flags["feedback_priority"] is runtime_flags.feedback_priority_enabled() is True
+    assert not (runtime_flags.adaptive_random_great_enabled() or runtime_flags.continuous_fast_enabled())
+    configure_agent_runtime_flags([])
+    assert not runtime_flags.feedback_priority_enabled()
 
 
 def test_native_timing_trial_can_be_enabled_by_agent_argument(monkeypatch):

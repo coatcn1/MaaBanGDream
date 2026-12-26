@@ -17,6 +17,8 @@ from .timing_feedback import AdaptiveTimingController, TimingFeedbackDetector
 from .native_life_feedback import NativeLifeFeedback
 from .native_game_clock import NativeGameClockController
 from .native_game_clock_matcher import NativeGameClockMatcher
+from .native_visual_observer import NativeVisualObserver
+from .runtime_flags import visual_joint_enabled, visual_observe_only_enabled
 from .optional_diagnostics import OptionalDiagnostics, warning, safe_print as print
 from .touch_planner import ActionKind, RealtimePlanner
 
@@ -332,6 +334,15 @@ class RealtimeEngine:
         native_feedback = (optional_diagnostics.call("native-feedback-init", lambda: NativeLifeFeedback(self.native_backend))
                            if native_exclusive and getattr(
                                self.native_backend, "life_feedback_enabled", False) else None)
+        joint_visual = visual_joint_enabled()
+        visual_observer = (optional_diagnostics.call('native-visual-observer-init', lambda: NativeVisualObserver(
+            run_id=getattr(self.native_backend, '_run_id', ''), joint_enabled=joint_visual,
+            matcher=NativeGameClockMatcher(
+                chart_path=getattr(self.native_backend, '_game_clock_chart_path', None),
+                environment=getattr(self.native_backend, '_game_clock_environment', None))))
+            if native_feedback is not None and (visual_observe_only_enabled() or joint_visual)
+            and getattr(self.native_backend, '_simple_single_tap_feedback', False)
+            and not getattr(self.native_backend, '_calibration_feedback', False) else None)
         game_clock = (optional_diagnostics.call("native-game-clock-init", lambda: NativeGameClockController(
             self.native_backend, matcher=NativeGameClockMatcher(
                 chart_path=getattr(self.native_backend, "_game_clock_chart_path", None),
@@ -1008,6 +1019,23 @@ class RealtimeEngine:
                         "life", (self.clock() - stage_started) * 1000
                     )
                 if native_exclusive and native_started:
+                    if visual_observer is not None and not stopping():
+                        try:
+                            visual_observer.submit(image, frame_metadata, now,
+                                visible=native_feedback_scene_valid,
+                                anchor_s=getattr(self.native_backend, 'first_action_anchor_s', None))
+                            if joint_visual:
+                                # 只传当前已完成的不可变测量，发起请求仍由判定反馈独占。
+                                native_feedback.set_visual_evidence(visual_observer.current_evidence())
+                        except Exception:
+                            if joint_visual:
+                                optional_diagnostics.call('native-visual-evidence-clear',
+                                    lambda: native_feedback.set_visual_evidence(None), during_cleanup=True)
+                            optional_diagnostics.call('native-visual-observer-close',
+                                lambda: visual_observer.close(now, 'observer-error'), during_cleanup=True)
+                            self.native_backend._game_clock_report = optional_diagnostics.call(
+                                'native-visual-observer-report', visual_observer.report, during_cleanup=True)
+                            visual_observer = None
                     if game_clock is not None and not stopping():
                         try:
                             game_clock.submit(image, frame_metadata, now, visible=native_feedback_scene_valid)
@@ -1406,6 +1434,10 @@ class RealtimeEngine:
                 f"{type(exc).__name__}: {exc}"
             )
         finally:
+            with optional_diagnostics.guard('native-visual-observer-terminal', during_cleanup=True) as diagnostic_enabled:
+                if diagnostic_enabled and visual_observer is not None:
+                    visual_observer.close(self.clock(), 'stopped' if stopping() else 'terminal')
+                    self.native_backend._game_clock_report = visual_observer.report()
             with optional_diagnostics.guard("native-game-clock-terminal", during_cleanup=True) as diagnostic_enabled:
                 if diagnostic_enabled and game_clock is not None:
                     game_clock.close(self.clock(), "stopped" if stopping() else "terminal")

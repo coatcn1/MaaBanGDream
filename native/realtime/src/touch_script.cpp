@@ -325,6 +325,7 @@ void TouchScriptCompiler::reset_contacts() noexcept {
     next_action_token_ = 1;
     last_execution_receipts_.clear();
     transient_cursor_ = 0;
+    burst_recovery_enabled_ = false;
     positive_recovered_ms_ = 0.0;
     positive_recovery_waits_ = 0;
     positive_budget_exhausted_ = 0;
@@ -547,9 +548,14 @@ std::vector<std::string> TouchScriptCompiler::compile(
         const double known_wait_cost_budget = wait_cost_recovery_enabled_
             ? std::max(0.0, offsets_.wait_ms + offsets_.interval_ms)
             : 0.0;
+        // 卡顿后的追赶只消耗正残差，不把已发生的延迟再记成未来每条命令的成本。
+        // 剩余不足 20ms 时恢复通常限幅，负向回调和触点顺序不变。
+        const double burst_budget = burst_recovery_enabled_ && wait_cost_recovery_enabled_
+            ? std::clamp((residual - 20.0) / 10.0, 0.0, 3.0)
+            : 0.0;
         const double positive_budget = std::min(
             compensated_wait_ms,
-            standard_positive_budget + known_wait_cost_budget);
+            standard_positive_budget + known_wait_cost_budget + burst_budget);
         double offset_adjust = 0.0;
         if (residual > 0.0) {
             offset_adjust = std::min(residual, positive_budget);
