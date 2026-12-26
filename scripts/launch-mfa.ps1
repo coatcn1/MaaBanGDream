@@ -14,6 +14,7 @@
     [switch]$DisableAdaptiveRandomGreat,
     [switch]$DisableContinuousFast,
     [switch]$DisableFeedbackPriority,
+    [switch]$DisableEarlyFeedback,
     [switch]$VerifyAdbEndpoint
 )
 
@@ -229,6 +230,7 @@ $interface.resource[0].path = @('./resource/resource')
 $interface.agent.child_exec = $python.Replace('\', '/')
 $agentArgs = @($agent.Replace('\', '/'))
 if (-not $DisableAdaptiveRandomGreat) { $agentArgs += '--adaptive-random-great' }
+if (-not $DisableEarlyFeedback) { $agentArgs += '--early-feedback' }
 if (-not $DisableFeedbackPriority) { $agentArgs += '--feedback-priority' }
 if (-not $DisableContinuousFast) { $agentArgs += '--continuous-fast-feedback' }
 if (-not $DisableVisualObservation) {
@@ -274,9 +276,10 @@ $deployedAgentArgs = @(
         ConvertFrom-Json).agent.child_args
 )
 if ((('--adaptive-random-great' -in $deployedAgentArgs) -ne (-not $DisableAdaptiveRandomGreat)) -or
+    (('--early-feedback' -in $deployedAgentArgs) -ne (-not $DisableEarlyFeedback)) -or
     (('--feedback-priority' -in $deployedAgentArgs) -ne (-not $DisableFeedbackPriority)) -or
     (('--continuous-fast-feedback' -in $deployedAgentArgs) -ne (-not $DisableContinuousFast))) {
-    throw 'Random GREAT, feedback priority or continuous FAST flag mismatch in deployed interface.json'
+    throw 'Random GREAT or feedback flag mismatch in deployed interface.json'
 }
 if ((('--visual-observe-only' -in $deployedAgentArgs) -ne (-not $DisableVisualObservation -and $VisualObserveOnly)) -or
     (('--visual-severe-recovery' -in $deployedAgentArgs) -ne (-not $DisableVisualObservation -and -not $VisualObserveOnly -and -not $DisableSevereRecovery)) -or
@@ -401,6 +404,7 @@ Write-Host "Visual observation only: $('--visual-observe-only' -in $deployedAgen
 Write-Host "Visual joint feedback: $('--visual-joint-feedback' -in $deployedAgentArgs)"
 Write-Host "Visual severe recovery: $('--visual-severe-recovery' -in $deployedAgentArgs)"
 Write-Host "Adaptive random GREAT: $('--adaptive-random-great' -in $deployedAgentArgs)"
+Write-Host "Early feedback: $('--early-feedback' -in $deployedAgentArgs)"
 Write-Host "Feedback priority: $('--feedback-priority' -in $deployedAgentArgs)"
 Write-Host "Continuous FAST feedback: $('--continuous-fast-feedback' -in $deployedAgentArgs)"
 Write-Host "Conda environment: $EnvironmentName ($python)"

@@ -30,6 +30,7 @@ def isolated_runtime_store(monkeypatch, tmp_path):
     monkeypatch.setattr(runtime_flags, "_adaptive_random_great", False)
     monkeypatch.setattr(runtime_flags, "_continuous_fast", False)
     monkeypatch.setattr(runtime_flags, "_feedback_priority", False)
+    monkeypatch.setattr(runtime_flags, "_early_feedback", False)
     monkeypatch.setattr(runtime_flags, "_native_timing_trial_enabled", runtime_flags._native_timing_trial_enabled)
     monkeypatch.setattr(chart_repository, "_regional_level_drift_trial_configured", None)
     monkeypatch.delenv(chart_repository.REGIONAL_LEVEL_DRIFT_TRIAL_ENV, raising=False)
@@ -86,6 +87,14 @@ def test_development_feedback_switches_are_independent(great, fast):
     assert not runtime_flags.adaptive_random_great_enabled()
     assert not runtime_flags.continuous_fast_enabled()
     assert not runtime_flags.feedback_priority_enabled()
+
+
+def test_early_feedback_requires_explicit_agent_argument():
+    assert not configure_agent_runtime_flags([])["early_feedback"]
+    assert configure_agent_runtime_flags(["--early-feedback"])["early_feedback"]
+    assert runtime_flags.early_feedback_enabled()
+    configure_agent_runtime_flags(["--feedback-priority"])
+    assert not runtime_flags.early_feedback_enabled()
 
 
 def test_feedback_priority_is_opt_in_without_enabling_other_candidates():

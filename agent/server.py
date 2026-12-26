@@ -52,6 +52,7 @@ def main() -> None:
         f"visual_joint={runtime_flags['visual_joint']} "
         f"visual_severe={runtime_flags['visual_severe']} "
         f"adaptive_random_great={runtime_flags['adaptive_random_great']} "
+        f"early_feedback={runtime_flags['early_feedback']} "
         f"feedback_priority={runtime_flags['feedback_priority']} "
         f"continuous_fast={runtime_flags['continuous_fast']} "
         f"native_wait_jitter_trial={native_wait_jitter_trial_enabled()} "

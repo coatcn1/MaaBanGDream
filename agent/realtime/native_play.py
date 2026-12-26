@@ -1112,6 +1112,10 @@ class NativeMinitouchBackend:
         self._feedback_single_taps = None
         self._feedback_ticket_disabled_reason = None
         self._continuous_fast_feedback = False
+        self._early_feedback_input_clock = False
+        self._early_feedback_input_clock_disabled_reason = None
+        self._early_feedback_ticket_clock_key = None
+        self._early_feedback_ticket_clock_revision = 0
         from .runtime_flags import feedback_priority_enabled
         self._feedback_priority = (self.life_feedback_enabled and not self._calibration_feedback
                                    and feedback_priority_enabled())
@@ -1132,16 +1136,34 @@ class NativeMinitouchBackend:
                 self._random_great_feedback_disabled_reason = None
         if self.life_feedback_enabled:
             try:
-                from .runtime_flags import continuous_fast_enabled
+                from .runtime_flags import continuous_fast_enabled, early_feedback_enabled
                 self._continuous_fast_feedback = (self._simple_single_tap_feedback
                     and not self._calibration_feedback and continuous_fast_enabled())
+                # 随机计划已有来源绑定。未启用观察器的协力局沿用原事务时钟，
+                # 不能要求它提供并未启动的观察器代际，也不能在观察器中途失效时降级。
+                self._early_feedback_input_clock = (self._continuous_fast_feedback and early_feedback_enabled()
+                    and not self._random_great_identity_enabled
+                    and (self._native_clock_trial or self._observation_clock is not None))
+                if self._early_feedback_input_clock:
+                    try:
+                        from .native_random_great import build_random_great_feedback_plan
+                        # 普通局也从完整原谱绑定来源；漏键仅缩小最终集合，不重编号或伪造随机偏移。
+                        self._random_great_feedback_plan = build_random_great_feedback_plan(
+                            canonical_actions, canonical_actions)
+                    except Exception as exc:
+                        if isinstance(exc, (ValueError, KeyError)):
+                            raise
+                        # 开演前附加建表失败只关闭增强路径，原有普通单键观察仍可使用。
+                        self._early_feedback_input_clock = False
+                        self._early_feedback_input_clock_disabled_reason = 'plan-identity:' + type(exc).__name__
                 self._feedback_single_taps = SingleTapEligibility(self._actions,
                     collect_fast_pairs=self._continuous_fast_feedback)
                 self._feedback_tickets = FeedbackTicketStream(self._run_id,
                     fast_pairs=self._feedback_single_taps.fast_pairs,
                     random_great_feedback_guard_enabled=(
                         self._random_great_identity_enabled and self._simple_single_tap_feedback))
-                if self._random_great_identity_enabled and self._random_great_feedback_plan is not None:
+                if ((self._random_great_identity_enabled or self._early_feedback_input_clock)
+                        and self._random_great_feedback_plan is not None):
                     from .native_feedback_ticket import FeedbackReceiptIdentityChain
                     self._random_great_feedback_identity_chain = FeedbackReceiptIdentityChain(
                         self._random_great_feedback_plan, self._actions)
@@ -2009,7 +2031,8 @@ class NativeMinitouchBackend:
                         ))
                 if self.life_feedback_enabled and not getattr(self, "_execution_commit_disabled_reason", None):
                     try:
-                        if getattr(self, '_random_great_identity_enabled', False):
+                        if (getattr(self, '_random_great_identity_enabled', False)
+                                or getattr(self, '_early_feedback_input_clock', False)):
                             self._publish_execution_commit(device_commit_s, actual_s, float(received_s), expected,
                                 input_start_device_s=input_transaction[0] if input_transaction is not None else None,
                                 input_start_cursor=input_transaction[1] if input_transaction is not None else None,
@@ -2047,7 +2070,8 @@ class NativeMinitouchBackend:
                         if (simple and timing_trusted and input_transaction is not None
                                 and (input_transaction[2:] == self._input_observation_context())
                                 and (input_transaction[2] is not None or (
-                                    getattr(self, '_observation_pinned_identity', None) is None
+                                    not getattr(self, '_early_feedback_input_clock', False)
+                                    and getattr(self, '_observation_pinned_identity', None) is None
                                     and getattr(self, '_observation_clock', None) is None
                                     and not getattr(self, '_native_clock_trial', False)))
                                 and getattr(self, '_feedback_committed_mapping', None) == (
@@ -2065,14 +2089,24 @@ class NativeMinitouchBackend:
                             # 使用事务最早d/m/u，而非commit完成或RX；向外包含jlog量化误差。
                             input_lower = math.nextafter(input_transaction[0] + self._device_clock_offset_s
                                 - self._clock_uncertainty_ms / 1000 - JLOG_DEVICE_UNCERTAINTY_S, -math.inf)
+                        input_context = None
+                        if input_lower is not None:
+                            input_context = (self._run_id, self._device_clock_offset_s, self._clock_basis)
+                            if getattr(self, '_early_feedback_input_clock', False):
+                                # 不能把不同观察代际的事务拼成同一连续判定链。
+                                context_key = input_transaction[2:]
+                                if context_key != self._early_feedback_ticket_clock_key:
+                                    self._early_feedback_ticket_clock_key = context_key
+                                    self._early_feedback_ticket_clock_revision += 1
+                                # 完整身份仅在内部比较，输出本局序号，避免诊断泄露进程字段。
+                                input_context += (self._early_feedback_ticket_clock_revision,)
                         tickets.observe_commit(expected.receipts, float(received_s) if simple else actual_s, expected.chunk_sequence,
                             0.0 if simple else self._clock_uncertainty_ms if self._clock_basis == "probe-midpoint" else None,
                             device_actual_s=device_commit_s, execution_engine_s=actual_s if simple else None,
                             execution_engine_uncertainty_ms=(self._clock_uncertainty_ms
                                 if simple and self._clock_basis == "probe-midpoint" else None),
                             input_start_lower_s=input_lower,
-                            input_clock_context=(self._run_id, self._device_clock_offset_s,
-                                self._clock_basis) if input_lower is not None else None)
+                            input_clock_context=input_context)
                     except Exception as exc:
                         self._disable_feedback_tickets("observe-commit", exc)
             try:
@@ -2622,12 +2656,14 @@ class NativeMinitouchBackend:
                 receipt["feedback_single_tap"] = (receipt.get("action_kind") == "tap"
                     and receipt.get("command") == "d"
                     and round(float(receipt["planned_engine_s"]), 6) in eligible_due)
-                if getattr(self, '_random_great_identity_enabled', False):
+                if (getattr(self, '_random_great_identity_enabled', False)
+                        or getattr(self, '_early_feedback_input_clock', False)):
                     receipt['feedback_single_tap'] = False
                     if identity_chain is not None and not self._random_great_feedback_disabled_reason:
                         try:
                             receipt.update(identity_chain.bind_receipt(receipt))
-                            receipt['feedback_single_tap'] = (self._random_great_feedback_enabled
+                            receipt['feedback_single_tap'] = ((self._random_great_feedback_enabled
+                                or getattr(self, '_early_feedback_input_clock', False))
                                 and receipt['identity_ordinal'] in identity_eligible
                                 and not receipt['intentional_random_great']
                                 and receipt.get('action_kind') == 'tap' and receipt.get('command') == 'd')
@@ -4525,6 +4561,8 @@ class NativeMinitouchBackend:
             "native_random_great": getattr(self, "_random_great_report", {"enabled": False, "status": "disabled"}),
             "life_feedback": {"enabled": getattr(self, "life_feedback_enabled", False),
                               "ordinary_single_tap_enabled": getattr(self, "_simple_single_tap_feedback", False),
+                              "early_feedback_input_clock_enabled": getattr(self, "_early_feedback_input_clock", False),
+                              "early_feedback_input_clock_disabled_reason": getattr(self, "_early_feedback_input_clock_disabled_reason", None),
                               "configuration": {
                                   "observation_clock_enabled": getattr(self, "_native_clock_trial", False),
                                   "visual_refresh_requested": getattr(self, "_native_visual_refresh_enabled", False),
@@ -4915,7 +4953,8 @@ class NativeMinitouchBackend:
 
     def _input_observation_context(self):
         if not (getattr(self, '_random_great_identity_enabled', False)
-                or getattr(self, '_random_great_feedback_enabled', False)):
+                or getattr(self, '_random_great_feedback_enabled', False)
+                or getattr(self, '_early_feedback_input_clock', False)):
             return None, None
         snapshot = self.observation_clock_snapshot()
         if not self._observation_clock_ready(snapshot, self._clock()):

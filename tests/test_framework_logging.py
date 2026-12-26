@@ -70,6 +70,7 @@ def test_server_applies_logging_policy_before_agent_startup(monkeypatch, capsys,
         "visual_joint": False,
         "visual_severe": False,
         "adaptive_random_great": True,
+        "early_feedback": True,
         "feedback_priority": True,
         "continuous_fast": False,
         "regional_level_drift_trial": False,
@@ -81,6 +82,7 @@ def test_server_applies_logging_policy_before_agent_startup(monkeypatch, capsys,
     output = capsys.readouterr().out
     assert "visual_observe_only=True" in output
     assert "adaptive_random_great=True" in output
+    assert "early_feedback=True" in output
     assert "feedback_priority=True" in output
     assert "continuous_fast=False" in output
     assert calls == [("log", path), ("start", "test-socket"), ("join",), ("stop",)]

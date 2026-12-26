@@ -11,7 +11,7 @@ from .native_clocked_feedback import ClockedFeedbackEvidence
 from .native_visual_refresh import NativeVisualRefreshEvidence
 from .native_feedback_ticket import DEFAULT_FEEDBACK_INITIAL_STEP_MS, calibration_step_ms, validate_feedback_initial_step
 from .native_visual_evidence import VisualEvidence
-from .runtime_flags import visual_joint_enabled, visual_severe_enabled
+from .runtime_flags import early_feedback_enabled, visual_joint_enabled, visual_severe_enabled
 
 
 class NativeLifeFeedback:
@@ -25,6 +25,10 @@ class NativeLifeFeedback:
     VOTE_WINDOW_SECONDS = 10.0
     INITIAL_VOTE_GRACE_SECONDS = 12.0
     INITIAL_SECOND_VOTE_MAX_AGE_SECONDS = 4.0
+    FAST_SECOND_DEADLINE_SECONDS = 12.
+    FAST_THIRD_DEADLINE_SECONDS = 20.
+    FAST_SECOND_MAX_AGE_SECONDS = 9.
+    FAST_REFRESH_WINDOW_SECONDS = 5.
     DENSE_GROUP_MAX_INTERVAL_SECONDS = .5
     DENSE_VOTE_SEPARATION_SECONDS = 1.0
     DENSE_MIN_PIXEL_SPREAD = 300
@@ -48,6 +52,10 @@ class NativeLifeFeedback:
         self._continuous_fast = (self._simple and not self._calibration_feedback
             and bool(getattr(backend, "_continuous_fast_feedback", False)))
         self._feedback_priority = self._continuous_fast and bool(getattr(backend, "_feedback_priority", False))
+        self._early_feedback = self._feedback_priority and early_feedback_enabled()
+        self._fast_origin = None
+        self._fast_refreshes = deque(maxlen=12)
+        self._fast_second_confirmed = False
         self._calibration_vote_grade = None
         self._calibration_frame_grade = None
         self._ordinary_frame_grade = None
@@ -156,7 +164,13 @@ class NativeLifeFeedback:
         reader = getattr(self.backend, "feedback_observation_snapshot", None)
         return reader() if callable(reader) else None
 
+    def _forget_fast_origin(self):
+        self._fast_origin = None
+        self._fast_second_confirmed = False
+        self._fast_refreshes.clear()
+
     def _clear_trend(self, reason, *, revoke=True):
+        self._forget_fast_origin()
         self.set_visual_evidence(None, _revoke_joint=False)
         self._reset_dense_group(reason)
         self._dense_warmup_upper = self._dense_warmup_context = None
@@ -176,6 +190,7 @@ class NativeLifeFeedback:
             if self._initial_grace_holds(now):
                 break
             self.votes.popleft()
+            self._forget_fast_origin()
             self._initial_vote_grace_pair = self._initial_vote_grace_deadline = None
             expired += 1
         if expired:
@@ -184,7 +199,35 @@ class NativeLifeFeedback:
             self._event(dict(event="direction-votes-expired", timestamp=now, count=expired,
                              window_seconds=self.VOTE_WINDOW_SECONDS))
 
+    def _fast_first_supported(self, end):
+        # 未归属的 FAST 只能佐证趋势，不能投票。第二票或常规到期后不再补证第一段。
+        start = self.votes[0][2]
+        cutoff = min(start + self.VOTE_WINDOW_SECONDS, end)
+        times = [t for t in self._fast_refreshes if t < cutoff]
+        return (end <= start + self.FAST_SECOND_DEADLINE_SECONDS and len(times) >= 3
+            and times[-1] - times[0] >= 2. and cutoff - times[-1] <= 3.)
+
     def _initial_grace_holds(self, now):
+        if self._fast_origin and not self._single_tap_first_effect and self.votes[0][1] == self._fast_origin[0]:
+            if len(self.votes) == 1:
+                return self._fast_first_supported(now)
+            if self._fast_second_confirmed:
+                first, second = self.votes[0], self.votes[1]
+                # 第二段也须独立清空重现。宽限从两张原票计时，不从最后一张截图滚动续期。
+                deadline = min(first[2] + self.FAST_THIRD_DEADLINE_SECONDS,
+                    second[2] + self.FAST_SECOND_MAX_AGE_SECONDS)
+                if (now <= deadline and len(self._fast_refreshes) >= 2
+                        and self._fast_refreshes[-1] - self._fast_refreshes[0] >= 1.
+                        and self._fast_refreshes[-1] >= second[2] + 3.):
+                    if self._initial_vote_grace_deadline != deadline:
+                        self.summary['sustained_fast_grace_windows'] += 1
+                        self._initial_vote_grace_pair = (first, second)
+                        self._initial_vote_grace_deadline = deadline
+                        self._event(dict(event='sustained-fast-grace', timestamp=now,
+                            action_tokens=(first[1], second[1]), deadline_s=deadline))
+                    return True
+                if now <= min(first[2] + 16., second[2] + self.FAST_REFRESH_WINDOW_SECONDS):
+                    return True
         if (not self._simple or self._calibration_feedback or self._single_tap_first_effect
                 or len(self.votes) < 2):
             return False
@@ -261,7 +304,7 @@ class NativeLifeFeedback:
         if self.disabled_reason or stop is not None and stop.is_set():
             self._reset_dense_group('stopped')
             if self._simple:
-                if self._initial_vote_grace_pair is not None:
+                if self._initial_vote_grace_pair is not None or self._fast_origin:
                     self._clear_trend('stopped', revoke=False)
                 self.set_visual_evidence(None)
                 self._drop_deferred_simple('stopped')
@@ -520,6 +563,7 @@ class NativeLifeFeedback:
             direction_display_lifetime_seconds=self.SIMPLE_DIRECTION_LIFETIME_SECONDS if self._simple else None,
             direction_clear_pixels=self.SIMPLE_DIRECTION_CLEAR_PIXELS if self._simple else None,
             continuous_fast=self._continuous_fast, dense_successor_proof=self._feedback_priority,
+            early_feedback=self._early_feedback,
             first_effect=self._single_tap_first_effect, initial_step_ms=self._initial_step_ms,
             initial_vote_grace_seconds=self.INITIAL_VOTE_GRACE_SECONDS,
             initial_second_vote_max_age_seconds=self.INITIAL_SECOND_VOTE_MAX_AGE_SECONDS,
@@ -547,7 +591,7 @@ class NativeLifeFeedback:
         if stop is not None and stop.is_set():
             self._reset_dense_group('stopped')
             self.set_visual_evidence(None)
-        if stop is not None and stop.is_set() and self._initial_vote_grace_pair is not None:
+        if stop is not None and stop.is_set() and (self._initial_vote_grace_pair is not None or self._fast_origin):
             self._clear_trend('stopped', revoke=False)
         if self._pending_frame_at != now or self.disabled_reason or stop is not None and stop.is_set():
             return
@@ -570,6 +614,8 @@ class NativeLifeFeedback:
         if self._dense_group and (len(signals) != 1 or kind is not self._dense_group[-1]['kind']):
             self._reset_dense_group('direction-or-colour-changed')
         if self._simple:
+            if self._fast_origin and TimingFeedback.SLOW in signals:
+                self._forget_fast_origin()
             self._observe_simple_direction(kind, signals, slow, fast, now)
         direction = self.qualified_direction or (self.votes[-1][0] if self.votes else None)
         status = self._phase_status
@@ -693,6 +739,13 @@ class NativeLifeFeedback:
                     self._drop_deferred_simple('direction-reversed')
                 self._simple_direction_new = True
                 self._fast_after_clear = direction is TimingFeedback.FAST and previous is None
+                if self._fast_after_clear and self._fast_origin and self.votes:
+                    cleared = self._simple_direction_clear_upper.get(direction, float('-inf'))
+                    previous_upper = self._fast_refreshes[-1] if self._fast_refreshes else self._fast_origin[1]
+                    cutoff = self.votes[-1][2] + (self.FAST_REFRESH_WINDOW_SECONDS
+                        if self._fast_second_confirmed else self.VOTE_WINDOW_SECONDS)
+                    if previous_upper < cleared < request_s <= self._frame_upper_s <= cutoff:
+                        self._fast_refreshes.append(self._frame_upper_s)
                 self.summary['ordinary_direction_displays'] += 1
                 self._event(dict(event='ordinary-direction-display', timestamp=now,
                     direction=direction.value, reason='display-lifetime-elapsed' if expired else 'new-display',
@@ -1064,7 +1117,29 @@ class NativeLifeFeedback:
             return self._ignore("waiting-phase-request")
         if self.votes and self.votes[-1][0] != kind:
             self._clear_trend("direction-reversed")
-        used_initial_grace = bool(self._initial_vote_grace_pair is not None and self.votes
+        if self._early_feedback:
+            clean = (kind is TimingFeedback.FAST and not target.passive_fast_pair
+                and not self._single_tap_first_effect and self._fast_supplement_allowed(target)
+                and target.input_clock_context is not None and self._frame_upper_s is not None)
+            if not clean or (self._fast_origin and target.input_clock_context != self._fast_origin[2]):
+                self._forget_fast_origin()
+                self._expire_votes(now)
+                if target.passive_fast_pair and not self._pair_votes_ready(target):
+                    return self._ignore('passive-fast-pair-window-changed')
+            if self._fast_origin and len(self.votes) == 1:
+                # 不能用第二票自己的显示补足之前所需的三次重现。
+                self._fast_second_confirmed = self._fast_first_supported(self.frame_evidence['request_s'])
+                self._fast_refreshes.clear()
+                if self._fast_second_confirmed:
+                    self._fast_origin = (self._fast_origin[0], self._frame_upper_s, target.input_clock_context)
+                else:
+                    self._forget_fast_origin()
+            if not self.votes:
+                self._forget_fast_origin()
+                if clean:
+                    self._fast_origin = (target.action_token, self._frame_upper_s, target.input_clock_context)
+        used_initial_grace = bool((self._initial_vote_grace_pair is not None or self._fast_second_confirmed)
+            and self.votes
             and now - self.votes[0][2] > self.VOTE_WINDOW_SECONDS)
         self.summary["eligible_events"] += 1
         self.summary[kind.value + "_votes"] += 1
@@ -1110,6 +1185,7 @@ class NativeLifeFeedback:
         action_tokens = tuple(vote[1] for vote in self.votes)
         vote_span_seconds = now - self.votes[0][2]
         self.votes.clear()
+        self._forget_fast_origin()
         self._initial_vote_grace_pair = self._initial_vote_grace_deadline = None
         if used_initial_grace:
             self.summary['ordinary_initial_grace_requests'] += 1
@@ -1558,6 +1634,7 @@ class NativeLifeFeedback:
         if self._effect_status is not None and self._seen_effect_sequence != self._effect_status.request_sequence:
             self._seen_effect_sequence = self._effect_status.request_sequence
             self.votes.clear()
+            self._forget_fast_origin()
             self._blank_baseline = None
             self._consume_target()
         return True
