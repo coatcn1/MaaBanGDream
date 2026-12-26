@@ -17,11 +17,13 @@ try:
     from .screen_refresh import ScreenRefreshCancelled, capture_image
     from .task_reporting import log_task
     from .realtime.vision_io import imwrite_unicode
+    from .realtime.result_title_screen import identify_result_title_screen
 except ImportError:  # AgentServer loads this module from the agent directory.
     from foreground_guard import ForegroundAppMismatch, foreground_package, require_game_foreground
     from screen_refresh import ScreenRefreshCancelled, capture_image
     from task_reporting import log_task
     from realtime.vision_io import imwrite_unicode
+    from realtime.result_title_screen import identify_result_title_screen
 
 
 def _params(raw: Any) -> dict[str, Any]:
@@ -252,6 +254,7 @@ class CommonRecover(CustomAction):
             params.get("quit_confirm_exit_node", "QuitConfirmExit")
         )
         back_only = bool(params.get("back_only", False))
+        result_title_guard = back_only or bool(params.get("result_title_guard", False))
         back_only_click_nodes = [
             str(node) for node in params.get("back_only_click_nodes", [])
         ]
@@ -303,6 +306,8 @@ class CommonRecover(CustomAction):
             login_tap_attempted = False
             login_recovery_active = False
             login_marker_attempts = 0
+            title_taps = 0
+            next_title_tap = 0.
             resource_download_clicked = False
             resource_download_visible = False
             resource_download_deadline: float | None = None
@@ -452,6 +457,11 @@ class CommonRecover(CustomAction):
                     )
                     return True
                 home_candidate_since = None
+                # 标题画面上的退出弹窗也有取消按钮。取消之后不能把标题页当成
+                # 主页动画一直等待，更不能用结算 BACK 重新打开退出框。
+                title_state = identify_result_title_screen(image) if result_title_guard else None
+                if title_state:
+                    home_confirmation_pending = False
                 if home_confirmation_pending and not download_confirm_present:
                     # 已点取消后，模板低分通常属于关闭动画。保持无输入等待，
                     # 直到弹窗消失且主页连续稳定；整体仍受恢复超时预算约束。
@@ -545,6 +555,34 @@ class CommonRecover(CustomAction):
                     deadline = now + timeout
                     grace_deadline = now + startup_grace
 
+                if title_state:
+                    # 下载确认、下载进度和弹窗取消均已优先处理。未消失的退出窗
+                    # 只等待，标题登录沿用原标记和目标，重试不延长恢复总预算。
+                    if (title_state == "title-screen" and title_taps < 3
+                            and time.monotonic() >= next_title_tap):
+                        marker = context.run_recognition(login_start_node or "AutoLiveLoginScreenMarker", image)
+                        if context.tasker.stopping:
+                            return True
+                        if marker and marker.hit:
+                            point = login_start_target if login_mode else (640, 635)
+                            context.tasker.controller.post_click(int(point[0]), int(point[1])).wait()
+                            if context.tasker.stopping:
+                                return True
+                            # 离开结算后不再走快速 BACK，给登录动画留出既有等待窗口。
+                            back_only = False
+                            login_recovery_active = False
+                            interval = max(interval, .5)
+                            grace_deadline = time.monotonic() + 12.
+                            if not click_nodes:
+                                click_nodes = ["AutoLiveLoginTap", "AutoLiveLoginNext",
+                                               "AutoLiveCommonClose", *back_only_click_nodes]
+                            login_started = login_seen = True
+                            title_taps += 1
+                            next_title_tap = time.monotonic() + 3.
+                            log_task("演出结算", "恢复", "INFO", "已返回标题页，重新进入游戏")
+                    if not _wait_unless_stopping(context, max(interval, .5)):
+                        return True
+                    continue
                 if back_only and restart_round == 0:
                     safe_story_clicked = False
                     for node in back_only_click_nodes:
@@ -714,7 +752,7 @@ class CommonRecover(CustomAction):
                 if (
                     not clicked
                     and (
-                        (login_mode and login_started)
+                        (login_mode and login_started and not title_taps)
                         or time.monotonic() >= grace_deadline
                     )
                 ):

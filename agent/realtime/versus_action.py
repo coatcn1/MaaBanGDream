@@ -64,6 +64,7 @@ from .rehearsal_action import frame_resolution
 from .native_prearm import discard_prearmed_backend
 from .stamina_task import (prepare_stamina_round, allocate_flow_home, mark_uncertain, mark_stamina_settled, StaminaTaskError)
 from .cooperative_network import GameNetworkGate
+from .result_title_screen import identify_result_title_screen
 from .result_navigation import (
     RESULT_ANIMATION_SKIP_POINT,
     accelerated_back,
@@ -1520,6 +1521,8 @@ class VersusLiveFlow:
             )
         finally:
             self._post_score_refresh = False
+        if identify_result_title_screen(image):
+            raise RuntimeError("竞演结算后已返回标题页，停止返回房间并恢复登录")
         if state is not None:
             self._quit_cancel_home_pending = False
             return state

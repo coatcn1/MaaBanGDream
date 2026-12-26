@@ -65,6 +65,7 @@ from .rehearsal_action import frame_resolution
 from .native_prearm import discard_prearmed_backend
 from .stamina_task import (prepare_stamina_round, allocate_flow_home, mark_uncertain, mark_stamina_settled, StaminaTaskError)
 from .cooperative_network import GameNetworkGate
+from .result_title_screen import identify_result_title_screen
 from .result_navigation import (
     RESULT_ANIMATION_SKIP_POINT,
     accelerated_back,
@@ -1868,13 +1869,7 @@ class CooperativeLiveFlow:
         *,
         timeout: float,
     ) -> str | None:
-        """Recognise a result exit before any post-Back corner tap.
-
-        Cooperative result pages do not have a fixed count.  ``room_search``
-        and ``live_entry`` are local templates; the home marker reuses the
-        same pipeline recogniser as task startup so its proven 0.82 threshold
-        remains the single source of truth.
-        """
+        """结算页数不固定，每次输入后先核对房间、演出入口或主页是否已出现。"""
         # 演出结束后的结算页面不会再出现“成员退出”弹窗；此处关闭该检查，
         # 避免结算导航被残留模板命中打断，把弹窗处理限制在房间/准备阶段。
         # 一帧同时检查出口和剧情，不为尚未到达的房间页空等两轮超时。
@@ -1885,6 +1880,8 @@ class CooperativeLiveFlow:
             )
         finally:
             self._post_score_refresh = False
+        if identify_result_title_screen(image):
+            raise RuntimeError("协力结算后已返回标题页，停止返回房间并恢复登录")
         if state is not None:
             self._quit_cancel_home_pending = False
             return state

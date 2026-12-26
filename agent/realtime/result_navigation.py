@@ -7,6 +7,8 @@ from enum import Enum
 
 import numpy as np
 
+from .result_title_screen import identify_result_title_screen
+
 
 # 标准游戏画面是 1280x720。固定使用字面意义上的最右下角像素，避免动画
 # 加速点击落入主页“演出”按钮（其命中区域延伸到 x=1265, y=710）。旧坐标
@@ -44,6 +46,7 @@ class ResultNavigationStatus(str, Enum):
     IDENTIFIED = "identified"
     TIMED_OUT = "timed_out"
     STOPPED = "stopped"
+    INTERRUPTED = "interrupted"
 
 
 @dataclass(frozen=True)
@@ -235,6 +238,25 @@ def navigate_result_pages(
 
         image = _current_controller(controller).post_screencap().wait().get()
         last_image = image
+        if stopping():
+            return ResultNavigationOutcome(
+                ResultNavigationStatus.STOPPED, image=last_image,
+                elapsed_seconds=clock() - started_at, back_attempts=attempts,
+                reason="user stopped during result navigation",
+            )
+        interruption = identify_result_title_screen(image)
+        if stopping():
+            return ResultNavigationOutcome(
+                ResultNavigationStatus.STOPPED, image=image, elapsed_seconds=clock() - started_at,
+                back_attempts=attempts, reason="user stopped during result navigation",
+            )
+        if interruption is not None:
+            print(f"{log_prefix} state={interruption} action=interrupted back_attempts={attempts}", flush=True)
+            return ResultNavigationOutcome(
+                ResultNavigationStatus.INTERRUPTED, image=image, page_state=interruption,
+                elapsed_seconds=clock() - started_at, back_attempts=attempts,
+                reason="game returned to title screen during result navigation",
+            )
         page_state = identify(image)
         if page_state is not None:
             print(
