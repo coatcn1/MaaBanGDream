@@ -410,7 +410,7 @@ def test_free_current_song_selects_only_difficulty_and_allows_duplicate_slots(
         "song_mode": "current",
         "difficulty": "Expert",
         "debug_recording": False, "opening_recording": False}
-    flow.context = object()
+    flow.context = SimpleNamespace(tasker=SimpleNamespace(controller=SimpleNamespace(resolution=(1280, 720))))
     flow.repository = object()
     flow.profile_store = object()
     flow.click = lambda _point: None
@@ -1158,7 +1158,7 @@ def test_free_random_clicks_random_without_reading_identity(monkeypatch):
         "song_mode": "random",
         "difficulty": "Special",
         "debug_recording": False, "opening_recording": False}
-    flow.context = object()
+    flow.context = SimpleNamespace(tasker=SimpleNamespace(controller=SimpleNamespace(resolution=(1280, 720))))
     flow.repository = object()
     flow.profile_store = object()
     clicks = []

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
 import pytest
@@ -9,7 +11,24 @@ from agent.realtime.profile_play_action import (
     collect_result,
 )
 from agent.realtime.result_navigation import ResultNavigationOutcome, ResultNavigationStatus
-from agent.realtime.result_parser import LiveResult
+from agent.realtime.result_parser import CooperativeResultParser, LiveResult, ResultParser
+
+
+@pytest.mark.parametrize("mode,size,expected", [
+    ("formal", (1280, 720), ResultParser),
+    ("formal", (1920, 1080), ResultParser),
+    ("cooperative", (2560, 1440), CooperativeResultParser),
+    ("versus", (1920, 1080), ResultParser),
+    ("calibration-rehearsal", (1920, 1080), ResultParser),
+    ("calibration-formal", (1280, 720), ResultParser),
+])
+def test_result_layout_and_digit_segmentation_follow_verified_display(mode, size, expected):
+    calibration = mode.startswith("calibration-")
+    settings = None if calibration else SimpleNamespace(environment=SimpleNamespace(resolution=size))
+    params = {"calibration_resolution": list(size)} if calibration else {}
+    parser = profile_play_action._result_parser_for_run(mode, settings, params)
+    assert type(parser) is expected
+    assert parser.high_resolution is (size != (1280, 720))
 
 
 class Job:

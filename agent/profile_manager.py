@@ -78,7 +78,9 @@ def handle_request(request: dict[str, Any], *, root: str | Path = PROJECT_ROOT /
                 runtime_options.get("native_realtime_enabled", False)
             ),
         )
-        signature = EnvironmentSignature.from_mapping(effective_environment)
+        # 设置页静态环境来自安装配置，开启高分辨率后要等任务实测才能判定匹配。
+        signature = (None if runtime_options["high_resolution_enabled"]
+                     else EnvironmentSignature.from_mapping(effective_environment))
     else:
         signature = None
     pinned = store._read_selection()

@@ -161,7 +161,7 @@ def test_real_constructed_fallback_retains_original_feedback_and_canonical_chart
         "native_random_great_enabled": True, "native_life_feedback_enabled": True}
     instances, stops = [], []
     def factory(chart, **kwargs):
-        backend = NativeMinitouchBackend(chart, device=SimpleNamespace(max_contacts=5, request_reset=lambda: True), **kwargs)
+        backend = NativeMinitouchBackend(chart, device=SimpleNamespace(max_x=1280, max_y=720, max_contacts=5, request_reset=lambda: True), **kwargs)
         original_report = backend.report
         backend.arm = lambda: None
         backend.wait_until_ready = lambda *_args, **_kwargs: True

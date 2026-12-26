@@ -13,7 +13,7 @@
   "controller": [
     {
       "name": "Android",
-      "label": "Android 模拟器（1280×720）",
+      "label": "Android 模拟器（16:9 横屏）",
       "type": "Adb",
       "display_short_side": 720
     }

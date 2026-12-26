@@ -396,6 +396,9 @@ def prepare_native_for_settings_gate(
             flush=True,
         )
         return None
+    from .display import device_resolution
+
+    display_size = device_resolution(controller, runtime_options)
     adb_path, adb_serial = controller_adb_endpoint(controller)
     if backend_factory is None:
         from .native_play import NativeMinitouchBackend
@@ -485,6 +488,12 @@ def prepare_native_for_settings_gate(
                 raise RuntimeError("随机 GREAT 容量回退后 Native 等待 ready 失败")
             if should_stop is not None and should_stop():
                 raise InterruptedError("用户已停止任务")
+        # 容量回退可能重建后端，必须核对最终握手结果，再把本局后端放进缓存。
+        configure_surface = getattr(backend, "configure_touch_surface", None)
+        if callable(configure_surface):
+            configure_surface(display_size)
+        elif display_size != (1280, 720):
+            raise RuntimeError("当前 Native 后端不支持高分辨率触摸面")
     except Exception as exc:
         if backend is not None and not backend_stopped:
             NativePrearmManager._stop_backend(backend, "prepare-failed")

@@ -29,6 +29,7 @@ from .calibration_session import (
     FORMAL_STAGE,
     REHEARSAL_STAGES,
 )
+from .display import display_metrics
 from .rehearsal_action import frame_resolution
 from .calibration_offset import rehearsal_suggestion
 from .result_parser import LiveResult, adjusted_timing_offset
@@ -58,6 +59,7 @@ def _warm_start_offset(
     store: RealtimeProfileStore,
     difficulty: str,
     fallback: int,
+    environment: EnvironmentSignature | None = None,
 ) -> int:
     """从已钉选/已接受的 Profile 热启动时序偏移，避免每次从 0 重新收敛。
 
@@ -79,6 +81,12 @@ def _warm_start_offset(
             continue
         try:
             profile = store.load(name)
+            if environment is not None:
+                saved = EnvironmentSignature.from_mapping(profile["environment"])
+                if (profile.get("accepted") is not True
+                        or not store._same_non_speed_environment(saved, environment)
+                        or saved.note_speed != environment.note_speed):
+                    continue
         except (OSError, ValueError):
             continue
         settings = profile.get("settings")
@@ -370,9 +378,15 @@ class RealtimeCalibration(CustomAction):
         resume_mode = calibration_resume_mode()
         round_number = 0
 
-        image = context.tasker.controller.post_screencap().wait().get()
+        controller = context.tasker.controller
+        image = controller.post_screencap().wait().get()
+        if context.tasker.stopping:
+            raise InterruptedError("校准已停止")
+        resolution, dpi = display_metrics(controller, frame_resolution(image), runtime_options)
+        if context.tasker.stopping:
+            raise InterruptedError("校准已停止")
         signature = EnvironmentSignature(
-            frame_resolution(image), 240, 60, "standard", note_speed,
+            resolution, dpi, 60, "standard", note_speed,
             engine=engine_from_native_flag(
                 runtime_options.get("native_realtime_enabled", False)
             ),
@@ -388,6 +402,7 @@ class RealtimeCalibration(CustomAction):
             store,
             difficulty,
             int(params.get("timing_offset_ms", 0)),
+            environment=signature,
         )
         session = session_store.start(
             difficulty=difficulty,
@@ -440,6 +455,10 @@ class RealtimeCalibration(CustomAction):
                 song_mode=song_mode,
                 excluded_song_ids=list(session.get("used_song_ids", [])),
             )
+            for node in ("RealtimeLiveFormalSettingsGate", "RealtimeLiveRehearsalSettingsGate", play_node):
+                override[node]["custom_action_param"].update(
+                    calibration_resolution=list(signature.resolution), dpi=signature.dpi,
+                )
             detail = context.run_task(CALIBRATION_ROUND_ENTRY, override)
             if context.tasker.stopping:
                 raise InterruptedError("校准已停止")

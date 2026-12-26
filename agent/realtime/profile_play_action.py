@@ -56,6 +56,7 @@ from .profile_store import (
     RuntimeSettings,
     engine_from_native_flag,
 )
+from .display import LOGICAL_SIZE, device_resolution, display_metrics
 from .rehearsal_action import frame_resolution
 from .result_navigation import (
     RESULT_ANIMATION_SKIP_POINT,
@@ -1435,6 +1436,15 @@ def _plausible_result(
 RESULT_JUDGEMENT_READ_TIMEOUT_SECONDS = 3.0
 
 
+def _result_parser_for_run(run_mode, settings, params):
+    # 正式局用已核验的 Profile，校准轮次用准备页核验过的设备尺寸。
+    # 竞演沿用协力导航，但成绩面板与单人共用布局。
+    environment = getattr(settings, "environment", None)
+    resolution = getattr(environment, "resolution", params.get("calibration_resolution", LOGICAL_SIZE))
+    parser_type = CooperativeResultParser if run_mode == "cooperative" else ResultParser
+    return parser_type(high_resolution=tuple(resolution) != LOGICAL_SIZE)
+
+
 def _read_stable_cooperative_judgements(
     controller, stopping, first_image, *, parser, expected_notes, maximum_notes,
     deadline, stability_interval_seconds, is_result_page, clock, sleeper,
@@ -2123,15 +2133,21 @@ def resolve_profile_for_settings_gate(
 ):
     controller = controller or context.tasker.controller
     store = RealtimeProfileStore(PROJECT_ROOT / "profiles")
-    image = (controller() if callable(controller) else controller).post_screencap().wait().get()
+    source = controller() if callable(controller) else controller
+    image = source.post_screencap().wait().get()
+    if context.tasker.stopping:
+        raise InterruptedError("用户已停止任务")
+    options = store.runtime_options()
+    resolution, dpi = display_metrics(
+        source, frame_resolution(image), options, int(params.get("dpi", 240)),
+    )
     signature = EnvironmentSignature(
-        frame_resolution(image),
-        int(params.get("dpi", 240)),
+        resolution, dpi,
         int(params.get("game_fps", 60)),
         str(params.get("render_quality", "standard")),
         1.0,
         engine=engine_from_native_flag(
-            store.runtime_options().get("native_realtime_enabled", False)
+            options.get("native_realtime_enabled", False)
         ),
     )
     return store.resolve_latest_for_environment(
@@ -2152,15 +2168,21 @@ def resolve_profile(context: Context, params: dict, *, controller=None):
         else float(params.get("note_speed", 2.0))
     )
     store = RealtimeProfileStore(PROJECT_ROOT / "profiles")
-    image = (controller() if callable(controller) else controller).post_screencap().wait().get()
+    source = controller() if callable(controller) else controller
+    image = source.post_screencap().wait().get()
+    if context.tasker.stopping:
+        raise InterruptedError("用户已停止任务")
+    options = store.runtime_options()
+    resolution, dpi = display_metrics(
+        source, frame_resolution(image), options, int(params.get("dpi", 240)),
+    )
     signature = EnvironmentSignature(
-        frame_resolution(image),
-        int(params.get("dpi", 240)),
+        resolution, dpi,
         int(params.get("game_fps", 60)),
         str(params.get("render_quality", "standard")),
         note_speed,
         engine=engine_from_native_flag(
-            store.runtime_options().get("native_realtime_enabled", False)
+            options.get("native_realtime_enabled", False)
         ),
     )
     if verified is not None and verified.profile:
@@ -2360,6 +2382,10 @@ class RealtimeProfilePlay(CustomAction):
             runtime_options = RealtimeProfileStore(
                 PROJECT_ROOT / "profiles"
             ).runtime_options()
+            if "calibration_resolution" in params:
+                # DPI 已在准备页复核，黑场前只读已有设备尺寸，不额外发起 shell 请求。
+                if device_resolution(controller, runtime_options) != tuple(params["calibration_resolution"]):
+                    raise ValueError("校准开演前分辨率已改变，请重新校准")
             snapshot_run = current_live_run()
             if snapshot_run is not None and snapshot_run.prepared_for_play:
                 runtime_options = frozen_native_runtime_options(snapshot_run, runtime_options)
@@ -3689,8 +3715,7 @@ class RealtimeProfilePlay(CustomAction):
                         selected_chart.expected_notes
                         if selected_chart is not None else None
                     ),
-                    # 竞演沿用协力导航和短读取预算，数字面板使用单人布局。
-                    parser=ResultParser() if run_mode == "versus" else None,
+                    parser=_result_parser_for_run(run_mode, settings, params),
                     cooperative_mode=(run_mode in ("cooperative", "versus")),
                     robust_navigation=True,
                     handle_intermediate=lambda image: handle_story_page(

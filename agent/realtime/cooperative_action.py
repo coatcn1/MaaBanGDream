@@ -60,6 +60,7 @@ from .profile_store import (
     RealtimeProfileStore,
     engine_from_native_flag,
 )
+from .display import display_metrics
 from .rehearsal_action import frame_resolution
 from .native_prearm import discard_prearmed_backend
 from .stamina_task import (prepare_stamina_round, allocate_flow_home, mark_uncertain, mark_stamina_settled, StaminaTaskError)
@@ -321,7 +322,7 @@ def cooperative_profile_preflight(context: Context, difficulty: str) -> str | No
     """任务一开始就校验 Profile 与环境签名，失败返回可读原因。
 
     原实现把 Profile 解析放在准备页的流速门禁里，自动化已经完成整段导航
-    才可能被拒。这里提前用截图分辨率、固定 DPI/帧率/画质和引擎构造签名；
+    才可能被拒。这里提前用设备分辨率、DPI、帧率、画质和引擎构造签名；
     旧 Profile 中的视觉设置字段只兼容读取，不参与匹配。
     """
     store = RealtimeProfileStore(PROJECT_ROOT / "profiles")
@@ -331,9 +332,16 @@ def cooperative_profile_preflight(context: Context, difficulty: str) -> str | No
         # 控制器尚未就绪时无法构造签名，交给准备页门禁处理。
         return None
     options = store.runtime_options()
+    try:
+        if context.tasker.stopping:
+            return None
+        resolution, dpi = display_metrics(
+            context.tasker.controller, frame_resolution(image), options, COOPERATIVE_DPI,
+        )
+    except ValueError as exc:
+        return f"开局前 Profile 环境校验失败：{exc}"
     signature = EnvironmentSignature(
-        frame_resolution(image),
-        COOPERATIVE_DPI,
+        resolution, dpi,
         COOPERATIVE_GAME_FPS,
         COOPERATIVE_RENDER_QUALITY,
         1.0,

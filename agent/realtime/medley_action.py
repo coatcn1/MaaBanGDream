@@ -79,6 +79,7 @@ from .profile_store import (
     RealtimeProfileStore,
     engine_from_native_flag,
 )
+from .display import LOGICAL_SIZE, device_resolution, display_metrics
 from .rehearsal_action import frame_resolution
 from .result_navigation import (
     RESULT_ANIMATION_SKIP_POINT,
@@ -543,11 +544,12 @@ def _resolve_profile(
     image: np.ndarray,
     *,
     store: RealtimeProfileStore,
+    controller=None,
 ) -> tuple[str, float]:
     options = store.runtime_options()
+    resolution, dpi = display_metrics(controller, frame_resolution(image), options, MEDLEY_DPI)
     signature = EnvironmentSignature(
-        frame_resolution(image),
-        MEDLEY_DPI,
+        resolution, dpi,
         MEDLEY_GAME_FPS,
         MEDLEY_RENDER_QUALITY,
         1.0,
@@ -573,6 +575,7 @@ def build_medley_song(
     image: np.ndarray,
     repository: LocalChartRepository,
     profile_store: RealtimeProfileStore,
+    controller=None,
     allow_deferred_identity: bool = False,
     title_source: str = "unknown",
 ) -> MedleySong:
@@ -606,7 +609,7 @@ def build_medley_song(
     profile, note_speed = _resolve_profile(
         difficulty,
         image,
-        store=profile_store,
+        store=profile_store, controller=controller,
     )
     return MedleySong(
         index=index,
@@ -646,12 +649,13 @@ def build_medley_slot(
     difficulty: str,
     image: np.ndarray,
     profile_store: RealtimeProfileStore,
+    controller=None,
 ) -> MedleySong:
     """建立只含难度与 Profile 的自由巡演槽位，身份留待每曲准备页。"""
     profile, note_speed = _resolve_profile(
         difficulty,
         image,
-        store=profile_store,
+        store=profile_store, controller=controller,
     )
     return MedleySong(
         index=index,
@@ -676,6 +680,7 @@ def read_task_tour_songs(
     *,
     repository: LocalChartRepository | None = None,
     profile_store: RealtimeProfileStore | None = None,
+    controller=None,
 ) -> tuple[MedleySong, ...]:
     """从课题巡演总览只读三首预设歌曲，不点击难度。"""
     repository = repository or LocalChartRepository(
@@ -702,7 +707,7 @@ def read_task_tour_songs(
             title_reading=title,
             image=image,
             repository=repository,
-            profile_store=profile_store,
+            profile_store=profile_store, controller=controller,
         ))
     return tuple(songs)
 
@@ -1356,7 +1361,7 @@ class MedleyFlow:
             requested_difficulty=str(run.requested_difficulty or requested),
             difficulty=str(run.difficulty),
             image=image,
-            profile_store=self.profile_store,
+            profile_store=self.profile_store, controller=self.controller,
         )
         print(
             "MedleySelection "
@@ -1409,7 +1414,7 @@ class MedleyFlow:
             ),
             image=image,
             repository=self.repository,
-            profile_store=self.profile_store,
+            profile_store=self.profile_store, controller=self.controller,
             allow_deferred_identity=True,
             title_source="preparation",
         )
@@ -1847,7 +1852,8 @@ class MedleyFlow:
         *,
         timeout_seconds: float = 20.0,
     ) -> tuple[LiveResult, np.ndarray]:
-        parser = ResultParser()
+        parser = (ResultParser(high_resolution=True)
+                  if getattr(self, "_high_resolution_results", False) else ResultParser())
         candidate: LiveResult | None = None
         candidate_at = 0.0
         image = first_image
@@ -2442,6 +2448,10 @@ class MedleyFlow:
 
         # 先检查当前页，避免 Pipeline 的主页恢复把第 2/3 曲准备页退出掉。
         image = self.capture_after_reward_overlays()
+        self._high_resolution_results = (
+            runtime_options.get("high_resolution_enabled") is True
+            and device_resolution(self.controller, runtime_options) != LOGICAL_SIZE
+        )
         stage = detect_medley_stage(image)
         if stage is not None:
             if active is None:
@@ -2574,7 +2584,7 @@ class MedleyFlow:
                     songs = read_task_tour_songs(
                         image,
                         repository=self.repository,
-                        profile_store=self.profile_store,
+                        profile_store=self.profile_store, controller=self.controller,
                     )
                     _same_speed(songs)
                     if bool(runtime_options["note_speed_settings_enabled"]):
@@ -2587,7 +2597,7 @@ class MedleyFlow:
                         verified = read_task_tour_songs(
                             image,
                             repository=self.repository,
-                            profile_store=self.profile_store,
+                            profile_store=self.profile_store, controller=self.controller,
                         )
                         if not lineup_matches(songs, verified):
                             raise RuntimeError("主页流速检查后课题巡演阵容发生变化")

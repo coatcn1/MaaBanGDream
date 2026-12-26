@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import ctypes
 import json
 import os
 import shutil
@@ -18,6 +17,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from agent.maa_shell import configure_shell_api
 from agent.device_runtime_guard import (DeviceSafetyError, RuntimeLease,
     reject_mfa_gui, validate_device, verify_endpoint_owner, tcp_listeners, write_json,
     process_identity, native_clock_trial_enabled, require_canonical_registry, NATIVE_BORROW_RECEIPT_ENV,
@@ -46,21 +46,6 @@ def load_native_borrow_receipt(runtime: Path, nonce: str) -> dict:
         raise DeviceSafetyError('Native parent borrow descriptor unavailable')
     require_canonical_registry(Path(descriptor['registry_root']))
     return descriptor
-
-
-def configure_shell_api(framework=None) -> None:
-    """固定的 5.10.2 Python wheel 缺少这两个 64 位 C 函数签名。
-
-    在各客户端和 Agent 进程内按 v5.10.2 的
-    include/MaaFramework/Instance/MaaController.h 补齐，不修改已安装依赖。
-    """
-    if framework is None:
-        from maa.library import Library
-        framework = Library.framework()
-    framework.MaaControllerPostShell.restype = ctypes.c_int64
-    framework.MaaControllerPostShell.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int64]
-    framework.MaaControllerGetShellOutput.restype = ctypes.c_uint8
-    framework.MaaControllerGetShellOutput.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 
 
 def record_exception(runtime: Path, nonce: str, result: dict, stage: str) -> None:

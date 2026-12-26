@@ -134,6 +134,7 @@ class RealtimeProfileStore:
         "note_speed_settings_enabled": True,
         "chart_prediction_enabled": True,
         "chart_predict_presses": True,
+        "high_resolution_enabled": False,
         "native_realtime_enabled": False,
         "native_life_feedback_enabled": False,
         "native_life_feedback_initial_step_ms": DEFAULT_FEEDBACK_INITIAL_STEP_MS,
@@ -267,6 +268,9 @@ class RealtimeProfileStore:
         chart_predict_presses = options.get("chart_predict_presses", True)
         if not isinstance(chart_predict_presses, bool):
             raise ValueError("chart_predict_presses 必须是布尔值")
+        high_resolution_enabled = options.get("high_resolution_enabled", False)
+        if not isinstance(high_resolution_enabled, bool):
+            raise ValueError("high_resolution_enabled 必须是布尔值")
         native_realtime_enabled = options.get(
             "native_realtime_enabled", False
         )
@@ -339,6 +343,7 @@ class RealtimeProfileStore:
             "note_speed_settings_enabled": speed_settings_enabled,
             "chart_prediction_enabled": chart_prediction_enabled,
             "chart_predict_presses": chart_predict_presses,
+            "high_resolution_enabled": high_resolution_enabled,
             "native_realtime_enabled": native_realtime_enabled,
             **native_options,
             "cooperative_jitter_enabled": cooperative_jitter_enabled,

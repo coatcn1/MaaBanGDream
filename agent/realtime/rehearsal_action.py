@@ -17,8 +17,9 @@ except ImportError:  # AgentServer imports realtime as a top-level package.
 from .engine import RealtimeEngine
 from .life_monitor import LifeDetector, LifeGuard
 from .note_detector import NoteDetector
-from .profile_action import parse_density
-from .profile_store import EnvironmentSignature
+from .display import display_metrics
+from .profile_action import PROJECT_ROOT, parse_density
+from .profile_store import EnvironmentSignature, RealtimeProfileStore
 from .touch_planner import RealtimePlanner, sliding_holds_enabled
 
 
@@ -71,8 +72,13 @@ class RealtimeEasyRehearsal(CustomAction):
             return True
         controller = context.tasker.controller
         image = controller.post_screencap().wait().get()
-        density = f"Override density: {int(params.get('dpi', 240))}"
-        validate_rehearsal_environment(frame_resolution(image), density, params)
+        if context.tasker.stopping:
+            return True
+        options = RealtimeProfileStore(PROJECT_ROOT / "profiles").runtime_options()
+        resolution, dpi = display_metrics(
+            controller, frame_resolution(image), options, int(params.get("dpi", 240)),
+        )
+        validate_rehearsal_environment(resolution, str(dpi), params)
         print("RealtimeEasyRehearsal stage=environment_ok", flush=True)
         if context.tasker.stopping:
             return True
