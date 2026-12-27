@@ -20,6 +20,30 @@
 )
 
 $ErrorActionPreference = 'Stop'
+function Get-DevelopmentBuildInfo {
+    param([string]$RepositoryRoot)
+
+    $buildInfo = [ordered]@{
+        commit = ''
+        dirty = $null
+        synced_at = [DateTimeOffset]::Now.ToString('o')
+    }
+    # Git 缺失、无提交或查询失败只降级显示，不阻断已有开发启动流程。
+    try {
+        $revision = @(& git -C $RepositoryRoot rev-parse --short=7 HEAD 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $revision.Count -eq 1 -and $revision[0] -match '^[0-9a-fA-F]{7,40}$') {
+            $buildInfo.commit = [string]$revision[0]
+            $changes = @(& git -C $RepositoryRoot status --porcelain --untracked-files=normal 2>$null)
+            if ($LASTEXITCODE -eq 0) {
+                $buildInfo.dirty = $changes.Count -gt 0
+            }
+        }
+    }
+    catch {
+        # 元数据不是演出或配置完整性凭据，不猜测失败查询的修改状态。
+    }
+    return $buildInfo
+}
 # 未验收的有序开演候选仅显式启用；已验收的身份规则默认开启。
 
 $env:MAABANGDREAM_ORDERED_STARTUP = if ($OrderedStartupTrial) { '1' } else { '0' }
@@ -318,6 +342,7 @@ if (-not $regionalLevelDriftEnabled -and '--disable-regional-level-drift' -notin
 # deliberately generated here so neither usernames nor repository paths enter Git.
 $profileManagerConfig = [ordered]@{
     version = 1
+    development_build = Get-DevelopmentBuildInfo -RepositoryRoot $projectRoot
     child_exec = $python
     child_args = @($profileManager)
     chart_sync = [ordered]@{
@@ -400,7 +425,11 @@ finally {
     Remove-Item Env:MAABANGDREAM_MFA_ROOT -ErrorAction SilentlyContinue
 }
 
-Write-Host "MFAAvalonia started with MaaBanGDream $($interface.version)"
+$developmentVersion = if ($profileManagerConfig.development_build.commit) {
+    $profileManagerConfig.development_build.commit + $(if ($profileManagerConfig.development_build.dirty -eq $true) { ' · 有本地修改' } elseif ($null -eq $profileManagerConfig.development_build.dirty) { ' · 修改状态未知' })
+} else { '' }
+Write-Host "MFAAvalonia started with MaaBanGDream 开发版 $developmentVersion"
+Write-Host "同步时间：$($profileManagerConfig.development_build.synced_at)"
 Write-Host "Project: $projectRoot"
 Write-Host "Deployment: $MfaRoot"
 Write-Host "Visual observation only: $('--visual-observe-only' -in $deployedAgentArgs)"

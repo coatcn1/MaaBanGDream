@@ -4,9 +4,9 @@
 
 ## 文档边界
 
-- README仅放简洁功能概览与使用入口；禁止开发/调查过程、候选迭代、测试/验收记录及数字。
-- 详细说明写`docs/`，开发命令写`CONTRIBUTING.md`，变更写`CHANGELOG.md`，证据写交接/调试记录。
-- 保留Logo/徽章/emoji；正文统一Markdown标题、短列表和编号步骤，表格/提示块按需，HTML限页首/页尾。
+- README仅功能概览与入口，不放开发/调查、候选迭代、测试验收及数字。
+- 详述见`docs/`，开发命令写`CONTRIBUTING.md`，证据写交接/调试记录。
+- 保留Logo/徽章/emoji；Markdown标题、短列表、编号步骤，按需用表格/提示块；HTML限页首页尾。
 
 ## 项目与目录边界
 
@@ -17,7 +17,8 @@
 |`D:\Documents\workplace\MFAAvalonia`|定制MFA源码，独立分支、提交和验证|
 |用户正式安装目录|默认只读；无明确授权不得部署候选或改配置|
 
-改`agent/`、`resource/`或`interface.json`后用原命令`.\scripts\launch-mfa.ps1`同步重启开发MFA，无需额外参数或环境变量。
+改`agent/`、`resource/`或`interface.json`后直接用`.\scripts\launch-mfa.ps1`同步重启开发MFA，无额外参数或环境变量。
+按部署标记识别开发版，不检查或安装便携版更新。显示项目短提交号、本地修改状态及同步时间，不跟随发布标签改版本号。
 
 ## 固定运行环境
 - Python：`D:\Documents\workplace\.tools\Miniconda3\envs\maabangdream\python.exe`。
@@ -29,7 +30,7 @@
 
 1. 改前核对`git status --short --branch`、远端及差异；保留用户改动，不混无关重构。
 2. 从`main`建`feature/*`或`fix/*`，不直接在`main`开发；提交单目的，沿用格式。
-3. PR以squash合入`main`，保留线性历史；不建merge commit，不强推或改写共享历史。
+3. PR仅squash合入`main`，禁merge commit、强推或改写共享历史。
 4. 人工注释用简体中文，解释原因/边界/失败策略，不逐行翻译。
 5. 禁止提交日志、截图、Profile、设备序列号、凭据、本机绝对路径、缓存、运行目录及构建产物。
 6. 行为或用户可见修改同步`CHANGELOG.md`。
@@ -190,4 +191,4 @@ $projectPython='D:\Documents\workplace\.tools\Miniconda3\envs\maabangdream\pytho
 & $projectPython -m pytest tests/ -v
 ```
 
-提交前`git diff --check`、检查未跟踪文件。涉及生命周期/部署/实时输入，分报测试/开发MFA部署/真机验收/未验模式/风险/回退。“已构建”“测试通过”“已部署”“真机验收通过”不互相替代。
+提交前`git diff --check`并查未跟踪文件。生命周期/部署/实时输入须分报构建、测试、开发MFA部署、真机验收、未验模式、风险及回退，不混用结论。

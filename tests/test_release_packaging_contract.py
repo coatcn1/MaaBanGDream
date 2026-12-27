@@ -151,6 +151,7 @@ def test_release_builder_uses_clean_sources_and_excludes_private_state():
         "debug",
         "screencap",
         ".maabangdream-backup",
+        ".maabangdream-mfa-stop-status.json",
         "profile-manager.json",
         "appsettings.json",
     ):
