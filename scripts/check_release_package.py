@@ -93,6 +93,7 @@ FORBIDDEN_TOP_LEVEL = (
     "debug",
     "screencap",
     ".maabangdream-backup",
+    ".maabangdream-mfa-stop-status.json",
     "profile-manager.json",
     "appsettings.json",
 )
