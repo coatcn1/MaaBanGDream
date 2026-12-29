@@ -328,6 +328,23 @@ class ResultParser:
                 float(distances[index]), 1.0
             )
         digit = max(votes, key=votes.get)
+        if digit == 8 and int(ResultParser._labels[best_index]) == 6:
+            # 抗锯齿会把 6 的上方开口挤窄，多个较远的 8 样本可能压过最近的 6。
+            # 仅在多个灰度阈值都证明只有下半部闭环时采用 6；真实 8 的上闭环
+            # 或不稳定的开口仍交给原投票，避免把柔和的 8 改成 6。
+            for threshold in (64, 127, 180):
+                _count, _components, stats, centres = cv2.connectedComponentsWithStats(
+                    (normalised < threshold).astype(np.uint8),
+                )
+                holes = [
+                    index for index, (x, y, w, h, area) in enumerate(stats[1:], 1)
+                    if x > 0 and y > 0 and x + w < normalised.shape[1]
+                    and y + h < normalised.shape[0] and area >= 4
+                ]
+                if len(holes) != 1 or centres[holes[0], 1] < normalised.shape[0] / 2:
+                    break
+            else:
+                digit = 6
         confidence = votes[digit] / sum(votes.values())
         return digit, float(confidence)
 
