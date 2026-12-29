@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-10-04T14:16:51.310043Z",
+  "generated_at": "2026-12-29T02:28:56.766665Z",
   "source": {
     "provider": "bestdori",
     "song_index_url": "https://bestdori.com/api/songs/all.7.json",
@@ -17,11 +17,11 @@
     "runtime_network_access": false
   },
   "summary": {
-    "indexed_songs": 822,
-    "stored_songs": 822,
-    "songs_with_charts": 822,
-    "charts": 1805,
-    "jackets": 880,
+    "indexed_songs": 847,
+    "stored_songs": 847,
+    "songs_with_charts": 847,
+    "charts": 1861,
+    "jackets": 905,
     "recoverable_errors": 0,
     "fatal_errors": 0
   },
@@ -19933,6 +19933,15 @@
           "raw_sha256": "e394392689432aac4e06face789044527a689852f1988089698719ddb8c18f60",
           "chart_sha256": "088615e7ca6d9ade8add299958007679b497df7f65d0a945c06cdfafe9971d74",
           "source_level": 27
+        },
+        "special": {
+          "path": "bestdori/399/special.json",
+          "level": 29,
+          "expected_notes": 1310,
+          "source_url": "https://bestdori.com/api/charts/399/special.json",
+          "raw_sha256": "a4f0f1a2e3972bf07c2ab6a5a27dbe26abdde75faf6e70762f707f97d95ee48a",
+          "chart_sha256": "48a22129473a9aaf4bd075940ed1f4cfd73b3e849f48f4285d4073e7274ee112",
+          "source_level": 29
         }
       },
       "errors": []
@@ -27262,6 +27271,15 @@
           "raw_sha256": "3a4294d900cd3b7acba1ca997f292b2fd05aba9b853e0d4499a171229fcc7a47",
           "chart_sha256": "81b09563ba0568f52db15ae38657c18c9c516d57d96c04a3a0cfadf8b5a6b1b9",
           "source_level": 25
+        },
+        "special": {
+          "path": "bestdori/555/special.json",
+          "level": 25,
+          "expected_notes": 578,
+          "source_url": "https://bestdori.com/api/charts/555/special.json",
+          "raw_sha256": "9d3c8c7915bd4f2c52c81ef0147a930b4972a03fef4cdd489612715690e3456a",
+          "chart_sha256": "344cbc30544b1709d7ecaba4609672174854b278186464df343d3e1b63c2b12b",
+          "source_level": 25
         }
       },
       "errors": []
@@ -31684,6 +31702,15 @@
           "raw_sha256": "569be424554e9d77010f95350526e0004627656830d08c4d28a5485155537a3f",
           "chart_sha256": "f906206e927b2795bebdf4ce9264ea5bfab333fd06f7777e2c3abe36f34b12a9",
           "source_level": 27
+        },
+        "special": {
+          "path": "bestdori/650/special.json",
+          "level": 28,
+          "expected_notes": 883,
+          "source_url": "https://bestdori.com/api/charts/650/special.json",
+          "raw_sha256": "c0e675955298a926f47ae0bc7402daf4fa3225c7cbf037a908cd471cdf2461f2",
+          "chart_sha256": "77c568f3a7a67000b3a9c441e54f61b074abd375e5f5272e89087572f7d8ed3e",
+          "source_level": 28
         }
       },
       "errors": []
@@ -36576,6 +36603,7 @@
       "category": "anime",
       "titles": [
         "I wonder",
+        "I wonder",
         "I wonder"
       ],
       "fingerprints": [
@@ -36667,6 +36695,7 @@
       "titles": [
         "Same Blue",
         "Same Blue",
+        "Same Blue",
         "Same Blue"
       ],
       "fingerprints": [
@@ -36712,6 +36741,7 @@
       "titles": [
         "デビルじゃないもん",
         "(Not) A Devil",
+        "デビルじゃないもん",
         "デビルじゃないもん"
       ],
       "fingerprints": [
@@ -36802,6 +36832,7 @@
       "titles": [
         "きゅ〜まい＊flower(パラレルver.)",
         "Kyu～Mai＊Flower (Parallel Ver.)",
+        "きゅ〜まい＊flower(パラレルver.)",
         "きゅ〜まい＊flower(平行歌曲)"
       ],
       "fingerprints": [
@@ -37102,6 +37133,7 @@
       "titles": [
         "Choco Typhooooon!!",
         "Choco Typhooooon!!",
+        "Choco Typhooooon!!",
         "Choco Typhooooon!!"
       ],
       "fingerprints": [
@@ -37146,7 +37178,7 @@
       "category": "normal",
       "titles": [
         "どきどきデエト",
-        "Doki Doki Date",
+        "DOKI DOKI DATE",
         "どきどきデエト",
         "どきどきデエト"
       ],
@@ -37284,6 +37316,7 @@
       "titles": [
         "Talk to My Tone",
         "Talk to My Tone",
+        "Talk to My Tone",
         "Talk to My Tone"
       ],
       "fingerprints": [
@@ -37327,6 +37360,7 @@
       "display_title": "Thanks to you.",
       "category": "normal",
       "titles": [
+        "Thanks to you.",
         "Thanks to you.",
         "Thanks to you.",
         "Thanks to you."
@@ -37373,7 +37407,7 @@
       "category": "normal",
       "titles": [
         "かぽーんっと極楽☆ 湯〜とぴあ！",
-        "Kapontto Gokuraku ☆ Yuutopia!",
+        "Kapon Paradise☆ Yu~topia!",
         "かぽーんっと極楽☆ 湯〜とぴあ！",
         "かぽーんっと極楽☆ 湯〜とぴあ！"
       ],
@@ -37418,6 +37452,7 @@
       "display_title": "MATSURI BAYASHI",
       "category": "anime",
       "titles": [
+        "MATSURI BAYASHI",
         "MATSURI BAYASHI",
         "MATSURI BAYASHI",
         "MATSURI BAYASHI"
@@ -37511,6 +37546,7 @@
       "titles": [
         "DAY×DAY",
         "DAY×DAY",
+        "DAY×DAY",
         "DAY×DAY"
       ],
       "fingerprints": [
@@ -37555,7 +37591,7 @@
       "category": "anime",
       "titles": [
         "革命道中",
-        "On The Way ",
+        "On The Way",
         "革命道中",
         "革命道中"
       ],
@@ -37602,6 +37638,7 @@
       "titles": [
         "HONEY",
         "HONEY",
+        "HONEY",
         "HONEY"
       ],
       "fingerprints": [
@@ -37646,7 +37683,7 @@
       "category": "anime",
       "titles": [
         "金曜日のおはよう",
-        "Friday's Good Morning",
+        "Kinyoubi no Ohayou",
         "金曜日のおはよう",
         "金曜日のおはよう"
       ],
@@ -37692,7 +37729,7 @@
       "category": "anime",
       "titles": [
         "許婚っきゅん",
-        "Iinazukkyun ",
+        "Iinazukkyun",
         "許婚っきゅん",
         "許婚っきゅん"
       ],
@@ -37738,7 +37775,7 @@
       "category": "anime",
       "titles": [
         "過去を喰らう",
-        "EAT THE PAST",
+        "Eat The Past",
         "過去を喰らう",
         "過去を喰らう"
       ],
@@ -37783,6 +37820,7 @@
       "display_title": "Game Changer",
       "category": "normal",
       "titles": [
+        "Game Changer",
         "Game Changer",
         "Game Changer"
       ],
@@ -37837,7 +37875,7 @@
       "category": "normal",
       "titles": [
         "COMIC PANIC!!!(パラレルver.)",
-        "COMIC PANIC!!! (Parallel ver.)",
+        "COMIC PANIC!!! (Parallel Ver.)",
         "COMIC PANIC!!!(平行歌曲)"
       ],
       "fingerprints": [
@@ -37891,7 +37929,7 @@
       "category": "normal",
       "titles": [
         "灼熱 Bonfire!(パラレルver.)",
-        "Blazing Bonfire! (Parallel ver.)",
+        "Blazing Bonfire! (Parallel Ver.)",
         "灼熱 Bonfire!(平行歌曲)"
       ],
       "fingerprints": [
@@ -37944,6 +37982,8 @@
       "display_title": "Painting New Dawn",
       "category": "normal",
       "titles": [
+        "Painting New Dawn",
+        "Painting New Dawn",
         "Painting New Dawn",
         "Painting New Dawn"
       ],
@@ -38044,6 +38084,7 @@
       "titles": [
         "ヒカリへ",
         "Hikarie",
+        "ヒカリへ",
         "ヒカリへ"
       ],
       "fingerprints": [
@@ -38088,7 +38129,8 @@
       "category": "normal",
       "titles": [
         "証は赫く",
-        "Akashi wa Akaku",
+        "Proof Glows Crimson",
+        "証は赫く",
         "証は赫く"
       ],
       "fingerprints": [
@@ -38132,6 +38174,8 @@
       "display_title": "WHAT AN EXPLOSION",
       "category": "normal",
       "titles": [
+        "WHAT AN EXPLOSION",
+        "WHAT AN EXPLOSION",
         "WHAT AN EXPLOSION",
         "WHAT AN EXPLOSION"
       ],
@@ -38223,6 +38267,7 @@
       "titles": [
         "絶対零度",
         "Absolute Zero",
+        "絶対零度",
         "絶対零度"
       ],
       "fingerprints": [
@@ -38267,7 +38312,9 @@
       "category": "anime",
       "titles": [
         "舞台に立って",
-        "On the Stage"
+        "On the Stage",
+        "舞台に立って",
+        "舞台に立って"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-d0e478bb378c2d3a"
@@ -38310,6 +38357,8 @@
       "display_title": "XV",
       "category": "normal",
       "titles": [
+        "XV",
+        "XV",
         "XV",
         "XV"
       ],
@@ -38355,7 +38404,8 @@
       "category": "anime",
       "titles": [
         "超最強",
-        "chosaikyo"
+        "Chosaikyo",
+        "超最強"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-f398a54e3ecac626"
@@ -38399,7 +38449,9 @@
       "category": "anime",
       "titles": [
         "ランデヴー",
-        "rendez-vous"
+        "Rendez-vous",
+        "ランデヴー",
+        "ランデヴー"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-c790b86f3767c328"
@@ -38443,7 +38495,9 @@
       "category": "normal",
       "titles": [
         "無路矢",
-        "Noroshi"
+        "Noroshi",
+        "無路矢",
+        "無路矢"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-94a97ff660c2c4b6"
@@ -38487,7 +38541,9 @@
       "category": "anime",
       "titles": [
         "ココロのちず",
-        "Kokoro no Chizu"
+        "Kokoro No Chizu",
+        "ココロのちず",
+        "ココロのちず"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-fa66c1819796dc4b"
@@ -38531,7 +38587,8 @@
       "category": "normal",
       "titles": [
         "胡蝶翔る星月夜",
-        "Kocho Kakeru Hoshitsukiyo"
+        "Butterfly Over a Starry Moonlit Night",
+        "胡蝶翔る星月夜"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-f5c16b113b26de1a"
@@ -38574,6 +38631,8 @@
       "display_title": "Come to see YOU!!",
       "category": "normal",
       "titles": [
+        "Come to see YOU!!",
+        "Come to see YOU!!",
         "Come to see YOU!!"
       ],
       "fingerprints": [
@@ -38618,7 +38677,9 @@
       "category": "normal",
       "titles": [
         "ほれぼれっ☆すまいるゴール！",
-        "Horebore ☆ SMILE GOAL!"
+        "Horebore ☆ SMILE GOAL!",
+        "ほれぼれっ☆すまいるゴール！",
+        "ほれぼれっ☆すまいるゴール！"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-91371c4f3fb12369"
@@ -38661,6 +38722,8 @@
       "display_title": "Amore",
       "category": "normal",
       "titles": [
+        "Amore",
+        "Amore",
         "Amore"
       ],
       "fingerprints": [
@@ -38704,6 +38767,8 @@
       "display_title": "who we aRe",
       "category": "normal",
       "titles": [
+        "who we aRe",
+        "who we aRe",
         "who we aRe"
       ],
       "fingerprints": [
@@ -38747,6 +38812,7 @@
       "display_title": "Wings of the Lights",
       "category": "normal",
       "titles": [
+        "Wings of the Lights",
         "Wings of the Lights"
       ],
       "fingerprints": [
@@ -38790,6 +38856,8 @@
       "display_title": "スターラブレイション",
       "category": "anime",
       "titles": [
+        "スターラブレイション",
+        "Star Love Ration",
         "スターラブレイション"
       ],
       "fingerprints": [
@@ -38833,6 +38901,8 @@
       "display_title": "夕影と歌う この先も",
       "category": "normal",
       "titles": [
+        "夕影と歌う この先も",
+        "Sekiei to Utau Kono Saki mo",
         "夕影と歌う この先も"
       ],
       "fingerprints": [
@@ -38876,6 +38946,7 @@
       "display_title": "Rainbow of Dreams",
       "category": "normal",
       "titles": [
+        "Rainbow of Dreams",
         "Rainbow of Dreams"
       ],
       "fingerprints": [
@@ -38919,6 +38990,8 @@
       "display_title": "ポニーテールとシュシュ",
       "category": "anime",
       "titles": [
+        "ポニーテールとシュシュ",
+        "Ponytail to Shushu",
         "ポニーテールとシュシュ"
       ],
       "fingerprints": [
@@ -38962,6 +39035,7 @@
       "display_title": "I AM WHO I AM",
       "category": "normal",
       "titles": [
+        "I AM WHO I AM",
         "I AM WHO I AM"
       ],
       "fingerprints": [
@@ -39005,6 +39079,7 @@
       "display_title": "SUMMER SONG",
       "category": "anime",
       "titles": [
+        "SUMMER SONG",
         "SUMMER SONG"
       ],
       "fingerprints": [
@@ -39048,7 +39123,8 @@
       "display_title": "好き・スキ・だいすき〜ズっ！",
       "category": "normal",
       "titles": [
-        "好き・スキ・だいすき〜ズっ！"
+        "好き・スキ・だいすき〜ズっ！",
+        "Suki SUKI DAISUKI~!"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-d28727c7d763489c"
@@ -39091,7 +39167,8 @@
       "display_title": "私の心はチョココロネ(パラレルver.)",
       "category": "normal",
       "titles": [
-        "私の心はチョココロネ(パラレルver.)"
+        "私の心はチョココロネ(パラレルver.)",
+        "Choco Cornet Love (Parallel ver.)"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-fbad906a9ca1638e"
@@ -39186,7 +39263,8 @@
       "display_title": "この蒼き闇と光",
       "category": "normal",
       "titles": [
-        "この蒼き闇と光"
+        "この蒼き闇と光",
+        "Kono Aoki Yami to Hikari"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-c80d2d7652767676"
@@ -39229,7 +39307,8 @@
       "display_title": "勇侠青春謳",
       "category": "anime",
       "titles": [
-        "勇侠青春謳"
+        "勇侠青春謳",
+        "Yuukyou Seisyunka"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-eaf0b58083e75f2c"
@@ -39272,7 +39351,8 @@
       "display_title": "盛れ！ミ・アモーレ",
       "category": "anime",
       "titles": [
-        "盛れ！ミ・アモーレ"
+        "盛れ！ミ・アモーレ",
+        "More! Mi Amore"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-c5b64b7486e836d6"
@@ -39315,7 +39395,8 @@
       "display_title": "浪漫飛行",
       "category": "anime",
       "titles": [
-        "浪漫飛行"
+        "浪漫飛行",
+        "Roman Hiko"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-e648583399ce663f"
@@ -39358,7 +39439,8 @@
       "display_title": "千の翼",
       "category": "anime",
       "titles": [
-        "千の翼"
+        "千の翼",
+        "Sen no Tsubasa"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-c8d8c183b19f2fe3"
@@ -39401,7 +39483,8 @@
       "display_title": "けっかおーらい",
       "category": "anime",
       "titles": [
-        "けっかおーらい"
+        "けっかおーらい",
+        "Kekka Orai"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-c75a2529257e76f0"
@@ -39444,7 +39527,8 @@
       "display_title": "悲しみなんて笑い飛ばせ",
       "category": "anime",
       "titles": [
-        "悲しみなんて笑い飛ばせ"
+        "悲しみなんて笑い飛ばせ",
+        "Kanashimi Nante Waraitobase"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-a2cd3283f4f3ca72"
@@ -39487,7 +39571,8 @@
       "display_title": "オー！リバル",
       "category": "anime",
       "titles": [
-        "オー！リバル"
+        "オー！リバル",
+        "Oh! Rival"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-919724ab0d9dd7d4"
@@ -39530,7 +39615,8 @@
       "display_title": "ライムライト",
       "category": "normal",
       "titles": [
-        "ライムライト"
+        "ライムライト",
+        "Limelight"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-81833a4d8d997bee"
@@ -39573,7 +39659,8 @@
       "display_title": "炎と森のカーニバル",
       "category": "anime",
       "titles": [
-        "炎と森のカーニバル"
+        "炎と森のカーニバル",
+        "Honoo to Mori no Carnival"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-f3468615d41872ff"
@@ -39616,7 +39703,8 @@
       "display_title": "Hello! Wink!(パラレルver.)",
       "category": "normal",
       "titles": [
-        "Hello! Wink!(パラレルver.)"
+        "Hello! Wink!(パラレルver.)",
+        "Hello! Wink! (Parallel ver.)"
       ],
       "fingerprints": [
         "song-jacket-phash-v2-d487783f98bd06e1"
@@ -39659,6 +39747,1110 @@
           "raw_sha256": "034e1c4735367ebebf6e4610550be082544b146da3dc74ebfead4c19aae13a7d",
           "chart_sha256": "814be9bfe5e5e0ef75122e367044b6ba8c51b2427c8e1f7757d300e63486906f",
           "source_level": 27
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 824,
+      "display_title": "Sky full of Miracle",
+      "category": "normal",
+      "titles": [
+        "Sky full of Miracle"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-a137dd5d998b86a4"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "824_sky_full_of_miracle",
+          "asset_name": "824_sky_full_of_miracle",
+          "path": "bestdori/824/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket830_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket830-824_sky_full_of_miracle-jacket.png",
+          "raw_sha256": "c84c4b518e66425ce1e3fe2fe60c46885a483a2a8fd33f81b6411a490b40e065",
+          "fingerprint": "song-jacket-phash-v2-a137dd5d998b86a4"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/824/hard.json",
+          "level": 19,
+          "expected_notes": 467,
+          "source_url": "https://bestdori.com/api/charts/824/hard.json",
+          "raw_sha256": "4cb405f68b50073df6f0625ef4ab635425e55302494dda09acb29bed5ede4070",
+          "chart_sha256": "61ba415c22a83525ba90f0f4655e5ef920d6339e9e6a8848faaa93d2b50ba2bc",
+          "source_level": 19
+        },
+        "expert": {
+          "path": "bestdori/824/expert.json",
+          "level": 25,
+          "expected_notes": 654,
+          "source_url": "https://bestdori.com/api/charts/824/expert.json",
+          "raw_sha256": "912a221ef2571880310298c47166f3efed7aa0f7d6808259ef24efdee282723d",
+          "chart_sha256": "243cb9a5a2a6f5896319ba9b4036887e2a7204c9e3da334b746df61dc6d590c6",
+          "source_level": 25
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 825,
+      "display_title": "フレーム・バイ・フレーム",
+      "category": "normal",
+      "titles": [
+        "フレーム・バイ・フレーム",
+        "Frame by Frame"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-947711a856b36d97"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "825_frame_by_frame",
+          "asset_name": "825_frame_by_frame",
+          "path": "bestdori/825/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket830_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket830-825_frame_by_frame-jacket.png",
+          "raw_sha256": "3ea7c10f955837066c88ca0fec9ba6f99bff4d5cf5e9d9449e3b1092e2c8b4bd",
+          "fingerprint": "song-jacket-phash-v2-947711a856b36d97"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/825/hard.json",
+          "level": 21,
+          "expected_notes": 464,
+          "source_url": "https://bestdori.com/api/charts/825/hard.json",
+          "raw_sha256": "d520a83f3a51851e0b24af99a6f522a8cf6af95a5f72a3a8debb9bbc8ddeefdb",
+          "chart_sha256": "a921a8c4d3af99e6c20a88f47cf4b7f44288d4ca7af62087d317a4f17cfcf012",
+          "source_level": 21
+        },
+        "expert": {
+          "path": "bestdori/825/expert.json",
+          "level": 26,
+          "expected_notes": 715,
+          "source_url": "https://bestdori.com/api/charts/825/expert.json",
+          "raw_sha256": "db4a1dc1bb3e00f6c85e655d3833cd97fa23599af2582b1e7599969b938a8922",
+          "chart_sha256": "ce2e34adb570288c42bfc6081833e5a0bee86eb82647ad0d56cf1711f735ab44",
+          "source_level": 26
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 826,
+      "display_title": "PEACH",
+      "category": "anime",
+      "titles": [
+        "PEACH"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-e293859d0c7b7655"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "826_peach",
+          "asset_name": "826_peach",
+          "path": "bestdori/826/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket830_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket830-826_peach-jacket.png",
+          "raw_sha256": "f12728f6e96ec762a6816605895cbc283101671c6db0f4a1dd54b919c2a34f93",
+          "fingerprint": "song-jacket-phash-v2-e293859d0c7b7655"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/826/hard.json",
+          "level": 19,
+          "expected_notes": 430,
+          "source_url": "https://bestdori.com/api/charts/826/hard.json",
+          "raw_sha256": "7406d1353bc8e780cd9907ae5b28beeba992e58b569ec3357b4e761e21414054",
+          "chart_sha256": "de6d4d6ca230b48917d81f40b6eb856d69dbd950f3f4c63cd6167d1e4c1d97be",
+          "source_level": 19
+        },
+        "expert": {
+          "path": "bestdori/826/expert.json",
+          "level": 25,
+          "expected_notes": 596,
+          "source_url": "https://bestdori.com/api/charts/826/expert.json",
+          "raw_sha256": "b0bd95e030c7da26e1d19234a5a24b536a3edd3999fa4877be81995b25c95eb7",
+          "chart_sha256": "980c1d3c8612a771dec10cc241526732468891d6d2fca2b9982eceed64a57c7b",
+          "source_level": 25
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 827,
+      "display_title": "LaVI-Bavellabion",
+      "category": "anime",
+      "titles": [
+        "LaVI-Bavellabion"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-ca8dbd6e69703c94"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "827_lavi_bavellabion",
+          "asset_name": "827_lavi_bavellabion",
+          "path": "bestdori/827/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket830_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket830-827_lavi_bavellabion-jacket.png",
+          "raw_sha256": "bd3d6ab4a9d2e21fc57b2fa11ea7da6bd2627c357f4acdf5ee6aa2c7c322b7f7",
+          "fingerprint": "song-jacket-phash-v2-ca8dbd6e69703c94"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/827/hard.json",
+          "level": 20,
+          "expected_notes": 432,
+          "source_url": "https://bestdori.com/api/charts/827/hard.json",
+          "raw_sha256": "489b4db41d94e6254a43b764eac8781dd913bed216431bdb577374a15a730806",
+          "chart_sha256": "cad678d3b5ed434126b11d0b1029dffc2cd4b9211907fbd9c50dd4710409d09a",
+          "source_level": 20
+        },
+        "expert": {
+          "path": "bestdori/827/expert.json",
+          "level": 25,
+          "expected_notes": 655,
+          "source_url": "https://bestdori.com/api/charts/827/expert.json",
+          "raw_sha256": "0e524473ec17b4585f5a26524f1f721b7f8b8fc41d8252c38e1a34dcff3ce5a5",
+          "chart_sha256": "fc70a86c5f25a0a37eea99695625fde9640b7c2579b293a57c1eea9fd4b09b0d",
+          "source_level": 25
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 828,
+      "display_title": "The Tale was Hers",
+      "category": "normal",
+      "titles": [
+        "The Tale was Hers"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-95976a70706a4fc7"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "828_the_tale_was_hers",
+          "asset_name": "828_the_tale_was_hers",
+          "path": "bestdori/828/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket830_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket830-828_the_tale_was_hers-jacket.png",
+          "raw_sha256": "fc687ff3a0e1c35d130ed33acbfcd097b8594f96c56f16588143ceef0348ac17",
+          "fingerprint": "song-jacket-phash-v2-95976a70706a4fc7"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/828/hard.json",
+          "level": 18,
+          "expected_notes": 309,
+          "source_url": "https://bestdori.com/api/charts/828/hard.json",
+          "raw_sha256": "8cd09784afe62f5535bccf8b0df3f8791ebca0eb2ba6bbb08c7f2a67096e5c25",
+          "chart_sha256": "5b03f07b034da920adfcf6ad762726d9b5823fea1f3c919aa9926d6c1e90662f",
+          "source_level": 18
+        },
+        "expert": {
+          "path": "bestdori/828/expert.json",
+          "level": 24,
+          "expected_notes": 444,
+          "source_url": "https://bestdori.com/api/charts/828/expert.json",
+          "raw_sha256": "1786e44547db44f84b9fcfc70a2cea237e9e73f05178423806093bfcdca175fe",
+          "chart_sha256": "bca4c2e337c5c112bb59baa6c5b3c775859d4ac59a5c2c0bb00a1cc1b7f61523",
+          "source_level": 24
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 829,
+      "display_title": "MAdEaR MAdEaR",
+      "category": "anime",
+      "titles": [
+        "MAdEaR MAdEaR"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-91af9035e479e2ae"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "829_madear_madear",
+          "asset_name": "829_madear_madear",
+          "path": "bestdori/829/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket830_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket830-829_madear_madear-jacket.png",
+          "raw_sha256": "82dd9cc0fafa1535601615972f03d8af56f1e5d42f1f202eea9344d5091bf005",
+          "fingerprint": "song-jacket-phash-v2-91af9035e479e2ae"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/829/hard.json",
+          "level": 24,
+          "expected_notes": 659,
+          "source_url": "https://bestdori.com/api/charts/829/hard.json",
+          "raw_sha256": "f4d70bc6298924aa666f5cb86882de516e4f69b961e35e4f3e2b922df096f56b",
+          "chart_sha256": "b5e8de6edd196e17e6d6c9b1ab5cd1b3d54bbf715b543e85e524627991f95a2b",
+          "source_level": 24
+        },
+        "expert": {
+          "path": "bestdori/829/expert.json",
+          "level": 28,
+          "expected_notes": 999,
+          "source_url": "https://bestdori.com/api/charts/829/expert.json",
+          "raw_sha256": "9f40451262566d5747ee313cc1cd9cc5fe0213c1ee467899ee491c050ccbd179",
+          "chart_sha256": "035c62b801e0b8ebc364bc9b3103acb3c13cd9f14734d24ed19cd2eefc3d808b",
+          "source_level": 28
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 830,
+      "display_title": "ROCK THE WORLD",
+      "category": "normal",
+      "titles": [
+        "ROCK THE WORLD"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-dd6e73b50d9070a5"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "830_rock_the_world",
+          "asset_name": "830_rock_the_world",
+          "path": "bestdori/830/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket830_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket830-830_rock_the_world-jacket.png",
+          "raw_sha256": "38ff81f4adfd5ef73e40f54e649f57be1c2c3602c29217a3ba10b44f6fefc92c",
+          "fingerprint": "song-jacket-phash-v2-dd6e73b50d9070a5"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/830/hard.json",
+          "level": 22,
+          "expected_notes": 510,
+          "source_url": "https://bestdori.com/api/charts/830/hard.json",
+          "raw_sha256": "66e1611ed400a2e0d86ae6699dd8cb389425c1cb79b24d78e6ea73b913898e9e",
+          "chart_sha256": "4eb7c953c08d4eb08e2ce7dbe42b929808c225a30b2400ed0900a3a0603d4fc4",
+          "source_level": 22
+        },
+        "expert": {
+          "path": "bestdori/830/expert.json",
+          "level": 26,
+          "expected_notes": 735,
+          "source_url": "https://bestdori.com/api/charts/830/expert.json",
+          "raw_sha256": "de02db19a3bcdc26ce290952f7a727a36b7f8a7688abf4a2dad9a0e4f2d5b727",
+          "chart_sha256": "6d0769dcea276f96565c2442712c6513185153442ba8ee0f8abdd422644c1810",
+          "source_level": 26
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 831,
+      "display_title": "DRIVE US CRAZY(パラレルver.)",
+      "category": "normal",
+      "titles": [
+        "DRIVE US CRAZY(パラレルver.)"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-8d9c2f4dd1339be0"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "831_drive_us_crazy_p",
+          "asset_name": "831_drive_us_crazy_p",
+          "path": "bestdori/831/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket840_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket840-831_drive_us_crazy_p-jacket.png",
+          "raw_sha256": "e54a17660f6609e89b52542141d52942f33aeee3b8c9c6aa8523b5687458d5d5",
+          "fingerprint": "song-jacket-phash-v2-8d9c2f4dd1339be0"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/831/hard.json",
+          "level": 23,
+          "expected_notes": 606,
+          "source_url": "https://bestdori.com/api/charts/831/hard.json",
+          "raw_sha256": "85fa9ed49ab12e46dfda949576f47a0a6ec358ab11934ee315eed62c8d9d2839",
+          "chart_sha256": "8edf721787eb46dffcd9f84c7245b9ca60dc999eb4dd2d195eaa38fa011c705c",
+          "source_level": 23
+        },
+        "expert": {
+          "path": "bestdori/831/expert.json",
+          "level": 27,
+          "expected_notes": 903,
+          "source_url": "https://bestdori.com/api/charts/831/expert.json",
+          "raw_sha256": "c0e096e771c68f8eb4883d5fb00b8c608004c678d887da284728aaebc59ac42e",
+          "chart_sha256": "cfe84a28cbbd748ad3c76c337f90f948f8e7633ddeefb4c4ca469a2aad52d6e9",
+          "source_level": 27
+        },
+        "special": {
+          "path": "bestdori/831/special.json",
+          "level": 29,
+          "expected_notes": 999,
+          "source_url": "https://bestdori.com/api/charts/831/special.json",
+          "raw_sha256": "f188715d20efc7a087f14f2c5e3250b49aebed7969788e9cd5bdbe68754f09c6",
+          "chart_sha256": "86b9a7d26cf343d320b963c4c2c4e22e28a3c5805f9e0b23c59416017c2a6eed",
+          "source_level": 29
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 832,
+      "display_title": "参れ、ブシドー！ ツワモノ讃歌",
+      "category": "normal",
+      "titles": [
+        "参れ、ブシドー！ ツワモノ讃歌",
+        "Maire, Bushido! Tsuwamono Sanka"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-a77217c389f8e994"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "832_maire_bushido",
+          "asset_name": "832_maire_bushido",
+          "path": "bestdori/832/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket840_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket840-832_maire_bushido-jacket.png",
+          "raw_sha256": "ef9869094d032c19c24afa53468b90646b10eb402b763ccc4bbe056f9ebbb3d1",
+          "fingerprint": "song-jacket-phash-v2-a77217c389f8e994"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/832/hard.json",
+          "level": 22,
+          "expected_notes": 523,
+          "source_url": "https://bestdori.com/api/charts/832/hard.json",
+          "raw_sha256": "f554a373892d7583a8a3ea8927a056124af469d74f3db2b85d11b9f6c2954475",
+          "chart_sha256": "0d70238a6a1092380e9c7e4b2f63a51d40334baab7a83ff7dc94e639f2a3e0af",
+          "source_level": 22
+        },
+        "expert": {
+          "path": "bestdori/832/expert.json",
+          "level": 26,
+          "expected_notes": 794,
+          "source_url": "https://bestdori.com/api/charts/832/expert.json",
+          "raw_sha256": "4fc214cd28eb9cb3f79265a9de7df828dd5aa1e3b3c3eb39183da9e0783ced05",
+          "chart_sha256": "5751eaf7cb3778609b05d25ad9e957c6c34605c34f6fae846e1f5ac5e3f8821e",
+          "source_level": 26
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 833,
+      "display_title": "Snow halation",
+      "category": "anime",
+      "titles": [
+        "Snow halation"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-a520dedd48f18f8b"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "833_snow_halation",
+          "asset_name": "833_snow_halation",
+          "path": "bestdori/833/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket840_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket840-833_snow_halation-jacket.png",
+          "raw_sha256": "45d94030ff1930ac7a7aa9f9612c3a45bc8e4d7a78de3634c274f60ffce720a5",
+          "fingerprint": "song-jacket-phash-v2-a520dedd48f18f8b"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/833/hard.json",
+          "level": 19,
+          "expected_notes": 416,
+          "source_url": "https://bestdori.com/api/charts/833/hard.json",
+          "raw_sha256": "e333ba115190ae0208f510e922ba26f8c7673fdfe581f2e2d20e2c9f639fd76a",
+          "chart_sha256": "09f7883a16b16ff3ea70e5e046bf83f53ccffdd366411ae8fd1f8be5c4c06170",
+          "source_level": 19
+        },
+        "expert": {
+          "path": "bestdori/833/expert.json",
+          "level": 25,
+          "expected_notes": 628,
+          "source_url": "https://bestdori.com/api/charts/833/expert.json",
+          "raw_sha256": "5f1d6c62d6916974e068b83b9ff9115da63798a6664b9a390d612f0015dcda81",
+          "chart_sha256": "3ad20dd3902c2c2d708069bf13979f0041876d77c62f75b40684b38a63553b84",
+          "source_level": 25
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 834,
+      "display_title": "Merry Merry Thanks!!(パラレルver.)",
+      "category": "normal",
+      "titles": [
+        "Merry Merry Thanks!!(パラレルver.)"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-cf9fc1d162ccb0d1"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "834_merry_merry_thanks_p",
+          "asset_name": "834_merry_merry_thanks_p",
+          "path": "bestdori/834/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket840_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket840-834_merry_merry_thanks_p-jacket.png",
+          "raw_sha256": "39a2e4749728bf89f182c547a3dec27f8a7e720efba1ae72ccab15e4c7377ac8",
+          "fingerprint": "song-jacket-phash-v2-cf9fc1d162ccb0d1"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/834/hard.json",
+          "level": 19,
+          "expected_notes": 394,
+          "source_url": "https://bestdori.com/api/charts/834/hard.json",
+          "raw_sha256": "bdceb55eee449bb65c7913b4b64031a0c124c54e9bd2c8b929efff9148703840",
+          "chart_sha256": "b5e798629633196492ec6a2bdebb26e9af63f7b42118f78ec02125a118a632e0",
+          "source_level": 19
+        },
+        "expert": {
+          "path": "bestdori/834/expert.json",
+          "level": 25,
+          "expected_notes": 613,
+          "source_url": "https://bestdori.com/api/charts/834/expert.json",
+          "raw_sha256": "3a4294d900cd3b7acba1ca997f292b2fd05aba9b853e0d4499a171229fcc7a47",
+          "chart_sha256": "81b09563ba0568f52db15ae38657c18c9c516d57d96c04a3a0cfadf8b5a6b1b9",
+          "source_level": 25
+        },
+        "special": {
+          "path": "bestdori/834/special.json",
+          "level": 25,
+          "expected_notes": 578,
+          "source_url": "https://bestdori.com/api/charts/834/special.json",
+          "raw_sha256": "9d3c8c7915bd4f2c52c81ef0147a930b4972a03fef4cdd489612715690e3456a",
+          "chart_sha256": "344cbc30544b1709d7ecaba4609672174854b278186464df343d3e1b63c2b12b",
+          "source_level": 25
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 835,
+      "display_title": "めちゃ・くちゃ・ワ〜ルドワイド！",
+      "category": "normal",
+      "titles": [
+        "めちゃ・くちゃ・ワ〜ルドワイド！"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-95726ad6276a8973"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "835_mecha_kucha_ww",
+          "asset_name": "835_mecha_kucha_ww",
+          "path": "bestdori/835/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket840_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket840-835_mecha_kucha_ww-jacket.png",
+          "raw_sha256": "a675f42ed8654fa87b6215688ade32f3a07e6b9d9b2f75db4df5e46c4795de3b",
+          "fingerprint": "song-jacket-phash-v2-95726ad6276a8973"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/835/hard.json",
+          "level": 19,
+          "expected_notes": 451,
+          "source_url": "https://bestdori.com/api/charts/835/hard.json",
+          "raw_sha256": "83e524bf8e8999c5de8f5b0b7ade7ae464eaf22f3b735138b521af4311169649",
+          "chart_sha256": "3a7996c615ce01fd0d6b354e613198e8e78c1ffc35819196fca147947af8e885",
+          "source_level": 19
+        },
+        "expert": {
+          "path": "bestdori/835/expert.json",
+          "level": 26,
+          "expected_notes": 711,
+          "source_url": "https://bestdori.com/api/charts/835/expert.json",
+          "raw_sha256": "099fca6d05baa6ca866b6ac3502e6311a042e556f8d0ae0f7c8d967d725e2da6",
+          "chart_sha256": "3904f783dab234b24d0c13d2b8fd349b0fc3e2571f60e18949bdd3437d360b17",
+          "source_level": 26
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 836,
+      "display_title": "Advance",
+      "category": "normal",
+      "titles": [
+        "Advance"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-e8cf1749ed928e29"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "836_advance",
+          "asset_name": "836_advance",
+          "path": "bestdori/836/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket840_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket840-836_advance-jacket.png",
+          "raw_sha256": "b40698ce0baa44be356ae81d519daef1736d9a8811838c239cf86003b0cda665",
+          "fingerprint": "song-jacket-phash-v2-e8cf1749ed928e29"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/836/hard.json",
+          "level": 21,
+          "expected_notes": 427,
+          "source_url": "https://bestdori.com/api/charts/836/hard.json",
+          "raw_sha256": "52b0c4a9d9c3ef5fe0e9a8cea3065aa3e4e3f5dfdc063c2cd5745ee31589d039",
+          "chart_sha256": "91054b34f859eeef8cf75b9da317f3c548ae6b102f12856ebffd4df028e1e7b2",
+          "source_level": 21
+        },
+        "expert": {
+          "path": "bestdori/836/expert.json",
+          "level": 24,
+          "expected_notes": 535,
+          "source_url": "https://bestdori.com/api/charts/836/expert.json",
+          "raw_sha256": "c60d69709a8a7ea0cfa7a5f07cf925c91f668ed7a32f9c1c4c993d512bec7b48",
+          "chart_sha256": "c6da1acaa98d2de63128c8d0f01bfec43aa50fdc06eedbbef75a1652d93903ae",
+          "source_level": 24
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 837,
+      "display_title": "WHITE BREATH",
+      "category": "anime",
+      "titles": [
+        "WHITE BREATH"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-c7f2688d15da9e34"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "837_white_breath",
+          "asset_name": "837_white_breath",
+          "path": "bestdori/837/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket840_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket840-837_white_breath-jacket.png",
+          "raw_sha256": "6048e2c1468a84a9b6841adad7e751f0430e65176d1b4b1c4d1f2d8977a075da",
+          "fingerprint": "song-jacket-phash-v2-c7f2688d15da9e34"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/837/hard.json",
+          "level": 21,
+          "expected_notes": 497,
+          "source_url": "https://bestdori.com/api/charts/837/hard.json",
+          "raw_sha256": "f6b217049edca407617d77d0b6626d51d2395b240a23a6b05e717daa320481f3",
+          "chart_sha256": "4969804424fafcc7c4de37afcd09b7a3794bf96f0c55ffc61cc0e37158cf05d9",
+          "source_level": 21
+        },
+        "expert": {
+          "path": "bestdori/837/expert.json",
+          "level": 25,
+          "expected_notes": 708,
+          "source_url": "https://bestdori.com/api/charts/837/expert.json",
+          "raw_sha256": "adb64b791961a6986d119fd446e92649d44e273c5b35ce7e2e29779fec81e687",
+          "chart_sha256": "7735f61bca2f99821a7bc6b9fbdcf3210a5ada33927f9beb588ce3e4eb2c4bd2",
+          "source_level": 25
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 838,
+      "display_title": "キラキラ☆キディン！",
+      "category": "normal",
+      "titles": [
+        "キラキラ☆キディン！"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-beb25ec263a32785"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "838_kirakira_kiddin",
+          "asset_name": "838_kirakira_kiddin",
+          "path": "bestdori/838/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket840_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket840-838_kirakira_kiddin-jacket.png",
+          "raw_sha256": "9b19181b66d9eb0f4c5b59ad6e88f3fc3ed7a978d4df05bb6b40e631e4a7c119",
+          "fingerprint": "song-jacket-phash-v2-beb25ec263a32785"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/838/hard.json",
+          "level": 23,
+          "expected_notes": 690,
+          "source_url": "https://bestdori.com/api/charts/838/hard.json",
+          "raw_sha256": "950f6624be0054c7f15297f7bc59ba3ee47d598da94a8f8ff6627cfd3a4ef767",
+          "chart_sha256": "eb82bdb7420d902cb2fdd657face9d5ba57fd346297e96fd39eb868105436bf2",
+          "source_level": 23
+        },
+        "expert": {
+          "path": "bestdori/838/expert.json",
+          "level": 28,
+          "expected_notes": 1092,
+          "source_url": "https://bestdori.com/api/charts/838/expert.json",
+          "raw_sha256": "da1b15ef6ec554b3ed9bb0c7d6c8483701542b4705c7d06a10fec6bdcca7275f",
+          "chart_sha256": "6659ec040c09fea9c69e63bfe85c29982a4399877c78d495b50836bab15928b5",
+          "source_level": 28
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 839,
+      "display_title": "彗星ハネムーン",
+      "category": "anime",
+      "titles": [
+        "彗星ハネムーン"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-c836f9476d1b472c"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "839_suisei_honeymoon",
+          "asset_name": "839_suisei_honeymoon",
+          "path": "bestdori/839/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket840_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket840-839_suisei_honeymoon-jacket.png",
+          "raw_sha256": "cc16113cdbf815f9f5307d2a38354224e6941a4f414aae5749f0c6cc7a4480dd",
+          "fingerprint": "song-jacket-phash-v2-c836f9476d1b472c"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/839/hard.json",
+          "level": 20,
+          "expected_notes": 502,
+          "source_url": "https://bestdori.com/api/charts/839/hard.json",
+          "raw_sha256": "51af33aad8e7c6d306b476a9cf8cc4f617e027c5258340a232be283289ddf691",
+          "chart_sha256": "b81c0a9280b3b953c5d7d33d317d656735e1404e19b010d8d7b0fbf2b6f84d0c",
+          "source_level": 20
+        },
+        "expert": {
+          "path": "bestdori/839/expert.json",
+          "level": 25,
+          "expected_notes": 694,
+          "source_url": "https://bestdori.com/api/charts/839/expert.json",
+          "raw_sha256": "c46fdc980483da47b9c6d6d5d74a93418e524c974929f44790b37d8d0f79ce42",
+          "chart_sha256": "1ffcde7d72c3b82ed0b285d44b10d8d3e1e9316cb1e5f53474c81492bfdc457c",
+          "source_level": 25
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 840,
+      "display_title": "BRAVE JEWEL (Poppin'Party ver.)",
+      "category": "normal",
+      "titles": [
+        "BRAVE JEWEL (Poppin'Party ver.)"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-bf233494481ffb31"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "840_brave_jewel_poppin",
+          "asset_name": "840_brave_jewel_poppin",
+          "path": "bestdori/840/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket840_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket840-840_brave_jewel_poppin-jacket.png",
+          "raw_sha256": "4b4b972c78edee14930851aabf78e30ea924dff32f639549f7cc5c33302c19e2",
+          "fingerprint": "song-jacket-phash-v2-bf233494481ffb31"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/840/hard.json",
+          "level": 23,
+          "expected_notes": 490,
+          "source_url": "https://bestdori.com/api/charts/840/hard.json",
+          "raw_sha256": "0d75cabdbd3355a6d42521f1dcf2b35f74b53333f48aa8fdb92a6b955359c418",
+          "chart_sha256": "7e06f77e5f13cbaa8f62559d7eaeb43fb0c43b098333638dfccb429d21727293",
+          "source_level": 23
+        },
+        "expert": {
+          "path": "bestdori/840/expert.json",
+          "level": 26,
+          "expected_notes": 722,
+          "source_url": "https://bestdori.com/api/charts/840/expert.json",
+          "raw_sha256": "980da1602b33c15fb8028dceae37e2791e1032b676a47cd7a0c8706e14760ce4",
+          "chart_sha256": "792d523d15b29d29d0f71aa1802da327c919253270f1efea778aeea40dc7f857",
+          "source_level": 26
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 841,
+      "display_title": "ときめきエクスペリエンス！ (Roselia ver.)",
+      "category": "normal",
+      "titles": [
+        "ときめきエクスペリエンス！ (Roselia ver.)"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-fa34035c40cadfde"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "841_miracle_rosellia",
+          "asset_name": "841_miracle_rosellia",
+          "path": "bestdori/841/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket850_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket850-841_miracle_rosellia-jacket.png",
+          "raw_sha256": "4d46582686e257b58d948c430b5f86772bd8bc13f5086d8f30459fce52f0c6d2",
+          "fingerprint": "song-jacket-phash-v2-fa34035c40cadfde"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/841/hard.json",
+          "level": 21,
+          "expected_notes": 511,
+          "source_url": "https://bestdori.com/api/charts/841/hard.json",
+          "raw_sha256": "6b64733a332a11067ebea708999c2b8a55c7054f4b22053f1d9ca97f42b129e3",
+          "chart_sha256": "68b2fe0b7032e10471d838d044bbc3d9f57f8b5022a331a8af96c08637071f55",
+          "source_level": 21
+        },
+        "expert": {
+          "path": "bestdori/841/expert.json",
+          "level": 26,
+          "expected_notes": 808,
+          "source_url": "https://bestdori.com/api/charts/841/expert.json",
+          "raw_sha256": "10af5e0bdbbe1e2c02366824ed7424f10d52dce7581c148b38104ff80176aaf5",
+          "chart_sha256": "2b092f1b6e84ab21c069e01c5e24b722d07f890d58aa8ca33c1aa6e3239815c9",
+          "source_level": 26
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 842,
+      "display_title": "バクチ・ダンサー",
+      "category": "anime",
+      "titles": [
+        "バクチ・ダンサー"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-bf30c54a9b4cda72"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "842_bakuchi_dancer",
+          "asset_name": "842_bakuchi_dancer",
+          "path": "bestdori/842/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket850_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket850-842_bakuchi_dancer-jacket.png",
+          "raw_sha256": "cee4fbebaa4ea8dea0be1fa2f4ebcf9cf8adcd51e86c3a0b2393dc625a6c0e58",
+          "fingerprint": "song-jacket-phash-v2-bf30c54a9b4cda72"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/842/hard.json",
+          "level": 22,
+          "expected_notes": 581,
+          "source_url": "https://bestdori.com/api/charts/842/hard.json",
+          "raw_sha256": "0773812b7bfe449acfb7fe01d737dbb6959f652fd4c11828f7b77a4410d6ab48",
+          "chart_sha256": "7e9c30588b89cb49b6fdd1063c88b9d129050a30022f6a39273ea98ea275246f",
+          "source_level": 22
+        },
+        "expert": {
+          "path": "bestdori/842/expert.json",
+          "level": 26,
+          "expected_notes": 892,
+          "source_url": "https://bestdori.com/api/charts/842/expert.json",
+          "raw_sha256": "d74825d6d1b564b4a905c96ff696e0a57631f850cc06911b9a426161d8124d4c",
+          "chart_sha256": "0f597e558349ea5e40060e58185a4a25f27804ec6e1fb2bad5051dad375459f2",
+          "source_level": 26
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 843,
+      "display_title": "ブラック★ロックシューター",
+      "category": "anime",
+      "titles": [
+        "ブラック★ロックシューター"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-f3f20e2d3d342a55"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "843_black_rock_shooter",
+          "asset_name": "843_black_rock_shooter",
+          "path": "bestdori/843/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket850_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket850-843_black_rock_shooter-jacket.png",
+          "raw_sha256": "dc5ab0be2380fc0fbe9f0192bfded34c3c94d581fb39b9849424e934897fe92a",
+          "fingerprint": "song-jacket-phash-v2-f3f20e2d3d342a55"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/843/hard.json",
+          "level": 21,
+          "expected_notes": 439,
+          "source_url": "https://bestdori.com/api/charts/843/hard.json",
+          "raw_sha256": "0c73107d24fc3d612f86fa81bd2f27ba0ac7f3bc31afa5ce5d67421b47bb74d3",
+          "chart_sha256": "0413ab7060266e8882fc71593881f70278737affd2ef809631a9e7ded179eac4",
+          "source_level": 21
+        },
+        "expert": {
+          "path": "bestdori/843/expert.json",
+          "level": 26,
+          "expected_notes": 777,
+          "source_url": "https://bestdori.com/api/charts/843/expert.json",
+          "raw_sha256": "18c9bb3ddd7d5cb5c3ae7d231a9ec8bf35d49c067dc2b853d843faf3c95ae7fb",
+          "chart_sha256": "005f124c88703b79a6aefce0c8f7752a60b1f48cbc718270fb0e400ed993b8b7",
+          "source_level": 26
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 844,
+      "display_title": "Scarlet Sky(パラレルver.)",
+      "category": "normal",
+      "titles": [
+        "Scarlet Sky(パラレルver.)"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-afe530b66962a54d"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "844_scarlet_sky_p",
+          "asset_name": "844_scarlet_sky_p",
+          "path": "bestdori/844/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket850_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket850-844_scarlet_sky_p-jacket.png",
+          "raw_sha256": "047398d2fa4385d9b6922e8d49607b41ec35ebd26ce618bf5cd7fe9f38cf2cdf",
+          "fingerprint": "song-jacket-phash-v2-afe530b66962a54d"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/844/hard.json",
+          "level": 19,
+          "expected_notes": 433,
+          "source_url": "https://bestdori.com/api/charts/844/hard.json",
+          "raw_sha256": "128ad5766b96b43e622788fd91731c9ff3f179a24b6e95b19598002253081df3",
+          "chart_sha256": "99136e2a8a6ed78b2eaad8150316365d23486c60187d6ff0b2abaf57ce3bbd29",
+          "source_level": 19
+        },
+        "expert": {
+          "path": "bestdori/844/expert.json",
+          "level": 26,
+          "expected_notes": 695,
+          "source_url": "https://bestdori.com/api/charts/844/expert.json",
+          "raw_sha256": "342b519b116961afdb701e855a3d5c96472873605b794cbd62c644e8dae2f852",
+          "chart_sha256": "23165704886d58494e29f128bb481ce67d09ec5b03643d1447d21bb62592b2d7",
+          "source_level": 26
+        },
+        "special": {
+          "path": "bestdori/844/special.json",
+          "level": 26,
+          "expected_notes": 750,
+          "source_url": "https://bestdori.com/api/charts/844/special.json",
+          "raw_sha256": "7c176567bca02beaf1693f72b687eb04cccafff18fe6e06b7472e38677369e3c",
+          "chart_sha256": "704f344e9fb2c6f5e7edafd7fb701c821cf476a1478360f0cf8fded33cd12e33",
+          "source_level": 26
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 845,
+      "display_title": "気分上々↑↑",
+      "category": "anime",
+      "titles": [
+        "気分上々↑↑"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-c9d5ca1594ae6a67"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "845_kibun_joujou",
+          "asset_name": "845_kibun_joujou",
+          "path": "bestdori/845/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket850_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket850-845_kibun_joujou-jacket.png",
+          "raw_sha256": "16e7f30a16c706fc535639045778b2a7d3fe22b0ccaba10586d3397c74a4b270",
+          "fingerprint": "song-jacket-phash-v2-c9d5ca1594ae6a67"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/845/hard.json",
+          "level": 20,
+          "expected_notes": 439,
+          "source_url": "https://bestdori.com/api/charts/845/hard.json",
+          "raw_sha256": "6a3b749d1aa262ec9f8899ee5da8a45b93a418c85454e7737b8c7be3bf1cde02",
+          "chart_sha256": "121cc44d62fa6838c2e591b09ad80562f1f60c27ba7defccec3a0e22b0cd352c",
+          "source_level": 20
+        },
+        "expert": {
+          "path": "bestdori/845/expert.json",
+          "level": 25,
+          "expected_notes": 749,
+          "source_url": "https://bestdori.com/api/charts/845/expert.json",
+          "raw_sha256": "73dfa55528647e2090e66ad92ad6909e7d984b5403f5b7bbcb32eedb359aa9ea",
+          "chart_sha256": "175c17bd59a802aa4d46153a5afd4055d681ce94a9e8bfaaadd6bcfd754e4616",
+          "source_level": 25
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 846,
+      "display_title": "スキップ･スランプ･スリッパ",
+      "category": "normal",
+      "titles": [
+        "スキップ･スランプ･スリッパ"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-f326574937af902c"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "846_skip_slump_slipper",
+          "asset_name": "846_skip_slump_slipper",
+          "path": "bestdori/846/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket850_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket850-846_skip_slump_slipper-jacket.png",
+          "raw_sha256": "b833e9e28f6ee1eda7407414405f60754d04dac7bb7994fb6be13f9cce679eae",
+          "fingerprint": "song-jacket-phash-v2-f326574937af902c"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/846/hard.json",
+          "level": 24,
+          "expected_notes": 700,
+          "source_url": "https://bestdori.com/api/charts/846/hard.json",
+          "raw_sha256": "d6e4f602a2e24efa3cfda8431ed152b30ab29b30b35c09d57ef645293c09e341",
+          "chart_sha256": "9df376c0e9cfa15d30752b657dc9b3b918796a47863bde49651106434715da8d",
+          "source_level": 24
+        },
+        "expert": {
+          "path": "bestdori/846/expert.json",
+          "level": 26,
+          "expected_notes": 929,
+          "source_url": "https://bestdori.com/api/charts/846/expert.json",
+          "raw_sha256": "daf97629164273478020c958151f4c16560eb76c2ef3b5872dab73c01b09a705",
+          "chart_sha256": "7879e5beef2226ef1aaaafeb76d93b2cb595e975b9f5645be7f8c99d4bcf4dc1",
+          "source_level": 26
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 847,
+      "display_title": "虹",
+      "category": "anime",
+      "titles": [
+        "虹"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-b693b3b68e4b61b0"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "847_niji",
+          "asset_name": "847_niji",
+          "path": "bestdori/847/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket850_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket850-847_niji-jacket.png",
+          "raw_sha256": "2489aa71c3fc8124f267a1a76c4a5081b791ed7f49da75812be5c649a29e7462",
+          "fingerprint": "song-jacket-phash-v2-b693b3b68e4b61b0"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/847/hard.json",
+          "level": 19,
+          "expected_notes": 452,
+          "source_url": "https://bestdori.com/api/charts/847/hard.json",
+          "raw_sha256": "0a3235aaac8ccc20ccad706c5a25491382fdba794c0af3db900039afc9d4479e",
+          "chart_sha256": "27402278c069fb46a0cf394121ebebc6c70bd4612148db50446a05bcaa5089cb",
+          "source_level": 19
+        },
+        "expert": {
+          "path": "bestdori/847/expert.json",
+          "level": 24,
+          "expected_notes": 559,
+          "source_url": "https://bestdori.com/api/charts/847/expert.json",
+          "raw_sha256": "3977450106c251520de01c432604f35368ea4cd5b55335eb5d97520bda55d2dc",
+          "chart_sha256": "3ce7eafee406272ccabae951df5b63be4471fb9bdc6eadc3e1f4f82d497814a0",
+          "source_level": 24
+        }
+      },
+      "errors": []
+    },
+    {
+      "bestdori_song_id": 848,
+      "display_title": "流れ星のDarling",
+      "category": "normal",
+      "titles": [
+        "流れ星のDarling"
+      ],
+      "fingerprints": [
+        "song-jacket-phash-v2-ff4fe231b1c80cac"
+      ],
+      "jackets": [
+        {
+          "server": "jp",
+          "name": "848_nagareboshi_no_darling",
+          "asset_name": "848_nagareboshi_no_darling",
+          "path": "bestdori/848/jacket-jp-1.png",
+          "source_url": "https://bestdori.com/assets/jp/musicjacket/musicjacket850_rip/assets-star-forassetbundle-startapp-musicjacket-musicjacket850-848_nagareboshi_no_darling-jacket.png",
+          "raw_sha256": "93e1be8f1053ba04046ddaf35e6d74d0571fb0b058cb29248d791279d055e760",
+          "fingerprint": "song-jacket-phash-v2-ff4fe231b1c80cac"
+        }
+      ],
+      "difficulties": {
+        "hard": {
+          "path": "bestdori/848/hard.json",
+          "level": 20,
+          "expected_notes": 512,
+          "source_url": "https://bestdori.com/api/charts/848/hard.json",
+          "raw_sha256": "80a88c85bf5cb067135d24c255e23f214cd7afa164109fa8272afa254cf9418b",
+          "chart_sha256": "2aa22d62421d980886fdfaa5d39773f43e86b99f16a456b041a3e4bff679f5ec",
+          "source_level": 20
+        },
+        "expert": {
+          "path": "bestdori/848/expert.json",
+          "level": 25,
+          "expected_notes": 783,
+          "source_url": "https://bestdori.com/api/charts/848/expert.json",
+          "raw_sha256": "2e3dbeb75b0a8eea78a7a17c6fafac4b6cdda7d3222c0aba56a003686f45a387",
+          "chart_sha256": "fdb153b7ea51c7dc14f48b78ab0a2471cf32e830134fad2620cd3edf626484b5",
+          "source_level": 25
         }
       },
       "errors": []
@@ -40114,5 +41306,5 @@
       "errors": []
     }
   ],
-  "last_successful_check_at": "2026-10-04T14:16:51.310043Z"
+  "last_successful_check_at": "2026-12-29T02:28:56.766665Z"
 }
