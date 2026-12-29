@@ -36,7 +36,7 @@ R301 早报的拟合状态由 `scripts.export_r301_early_state` 从封存的 R29
 ```powershell
 & '..\.tools\Miniconda3\envs\maabangdream\python.exe' `
   -m pip install -r .\requirements-release.txt
-.\scripts\build-windows-release.ps1 -Version 1.5.6
+.\scripts\build-windows-release.ps1 -Version 1.5.7
 ```
 
 发布门禁见 [AGENTS.md](AGENTS.md)，运行包约定见 [Windows 运行包](docs/release-package.md)。
