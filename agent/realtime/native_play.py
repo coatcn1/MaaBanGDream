@@ -45,6 +45,7 @@ from .runtime_flags import (
     native_start_shape_trial_enabled,
 )
 from .native_visual_evidence import VisualEvidence
+from .native_rapid_feedback import RapidEvidence
 
 
 TOUCH_Y = 590.0
@@ -998,6 +999,8 @@ class NativeMinitouchBackend:
             "lane_centers": list(lane_centers),
         }
         self._frozen_timing_offset_ms = int(press_bias_ms)
+        self._task_opening_shift_ms = 0
+        self._task_opening_identity = None
         self._frozen_offsets = dict(initial_offsets or {})
         self._compiler = native_engine.touch_script_compiler(
             offsets=self._frozen_offsets
@@ -1187,6 +1190,8 @@ class NativeMinitouchBackend:
                     collect_fast_pairs=self._continuous_fast_feedback)
                 self._feedback_tickets = FeedbackTicketStream(self._run_id,
                     fast_pairs=self._feedback_single_taps.fast_pairs,
+                    rapid_enabled=(self._continuous_fast_feedback and self._feedback_priority
+                        and early_feedback_enabled() and recovery_guard_enabled()),
                     random_great_feedback_guard_enabled=(
                         self._random_great_identity_enabled and self._simple_single_tap_feedback))
                 if ((self._random_great_identity_enabled or self._early_feedback_input_clock)
@@ -2216,6 +2221,8 @@ class NativeMinitouchBackend:
 
     def _start_device(self) -> None:
         startup_options = {}
+        self._task_opening_identity = None
+        identity = None
         try:
             if getattr(self, '_native_clock_trial', False):
                 identity = probe_native_boot_identity(self._native_adb_path, self._native_serial,
@@ -2231,6 +2238,9 @@ class NativeMinitouchBackend:
                 elif self._device_start_cancel.is_set():
                     claim.stopping()
                     raise RuntimeError("Native 设备 claim 已取消")
+            if isinstance(self._device, NativeMinitouchDevice):
+                self._device.collect_opening_identity = (identity is None
+                    and getattr(getattr(self, '_feedback_tickets', None), 'rapid_enabled', False))
             self._device.start(cancel_event=self._device_start_cancel, **startup_options)
             # 与 stop 的取消提交共用一把锁：锁内检查通过后可能先完成一次
             # probe，但 stop 必须随后取得锁并清理；反过来则绝不允许迟到发布。
@@ -2240,6 +2250,10 @@ class NativeMinitouchBackend:
                 # 首读延迟探测：发一条 w 0，回读 jlog 估计 publish->设备读取的
                 # 单程延迟，用它对齐整曲脚本的绝对起点。
                 self._publish_startup_probe_locked()
+                if identity is not None:
+                    self._task_opening_identity = identity['boot_id'], identity.get('fingerprint')
+                elif isinstance(self._device, NativeMinitouchDevice) and self._device.collect_opening_identity:
+                    self._task_opening_identity = self._device.opening_identity
             if self._device_start_cancel.is_set():
                 raise RuntimeError("minitouch probe 完成时准备已取消")
             if getattr(self, '_native_clock_trial', False) and self.life_feedback_enabled:
@@ -2489,6 +2503,21 @@ class NativeMinitouchBackend:
         value = int(offset_ms)
         self._frozen_timing_offset_ms = value
         self._config["press_bias_ms"] = value
+        self._task_opening_shift_ms = 0
+
+    def task_opening_device_identity(self) -> dict | None:
+        """只读预武装时已取得的设备身份。不要在首音或演奏期间查询设备。"""
+        identity = getattr(self, '_task_opening_identity', None)
+        if identity is None or not all(identity):
+            return None
+        return dict(boot_id=identity[0], fingerprint=identity[1])
+
+    def configure_task_opening_shift(self, shift_ms: int) -> None:
+        """有效起点已包含借入量。这里只记录来源，不再给 C++ 叠加相位。"""
+        if (self._state not in {"idle", "arming", "armed", "ready"} or type(shift_ms) is not int
+                or not 30 <= abs(shift_ms) <= 45):
+            raise ValueError("无效的任务开场偏移或 Native 已开始演奏")
+        self._task_opening_shift_ms = shift_ms
 
     def random_great_requires_contact_capacity(self) -> bool:
         return bool(self._random_great_report.get("selected_with_active_hold", 0))
@@ -3685,7 +3714,7 @@ class NativeMinitouchBackend:
                              expected_owner_totals=None, visual_qualification=None,
                              expected_observation_context=None, ordinary_action_tokens=None,
                              joint_visual_evidence=None, joint_vote_times=None, severe_recovery=False,
-                             followup_sequence=None) -> bool:
+                             followup_sequence=None, rapid_evidence=None) -> bool:
         """非阻塞单槽请求，不等待 owner，也不触碰 C++ 会话。"""
         self._phase_request_rejection_reason = None
         followup = followup_sequence is not None
@@ -3693,6 +3722,11 @@ class NativeMinitouchBackend:
             self._phase_request_rejection_reason = 'followup-disabled-or-conflicting'
             return False
         joint_request = followup or severe_recovery is not False or joint_visual_evidence is not None or joint_vote_times is not None
+        rapid = rapid_evidence is not None
+        if rapid and (owner != 'feedback' or joint_request or ordinary_action_tokens is not None
+                or expected_observation_context is not None):
+            self._phase_request_rejection_reason = 'rapid-source-conflict'
+            return False
         stop = getattr(self, '_native_input_stop_requested', None)
         if stop is not None and stop.is_set():
             self._phase_request_rejection_reason = "stopped"
@@ -3754,6 +3788,19 @@ class NativeMinitouchBackend:
             # 普通单键只接受三张实际执行票；大步仍经过同一 owner、触点及未来切片门。
             allowed_steps = {-15.0, 15.0}
             simple_request = ordinary_action_tokens is not None
+            if rapid:
+                if not self._rapid_qualified(rapid_evidence, observed_s):
+                    self._phase_request_rejection_reason = 'rapid-evidence-untrusted'
+                    return False
+                step = rapid_evidence.step_ms(self.phase_effect_snapshot(), self._life_feedback_initial_step_ms,
+                    getattr(self, '_task_opening_shift_ms', 0))
+                if step > 30:
+                    capability = getattr(self._session, 'supports_ordinary_single_tap_45ms' if step == 45
+                                         else 'supports_ordinary_single_tap_step_range', None)
+                    if not callable(capability) or capability() is not True:
+                        self._phase_request_rejection_reason = 'rapid-step-unavailable'
+                        return False
+                allowed_steps = {step if rapid_evidence.direction == 'fast' else -step}
             if severe_step and not self._severe_phase_qualified(delta_ms, observed_s,
                     ordinary_action_tokens, joint_vote_times, joint_visual_evidence, owner, severe_step):
                 self._phase_request_rejection_reason = 'severe-evidence-or-vote-untrusted'
@@ -3858,6 +3905,7 @@ class NativeMinitouchBackend:
                     return False
                 self._phase_slot_visual_qualification = visual_qualification
             self._phase_sequence += 1
+            self._phase_slot_rapid = rapid_evidence
             self._phase_slot_joint = (joint_visual_evidence, joint_vote_times, self._phase_sequence) if joint_request else None
             self._phase_slot_followup = self.phase_effect_snapshot() if followup else None
             if followup:
@@ -3873,9 +3921,16 @@ class NativeMinitouchBackend:
                 owner=owner,
                 owner_cumulative_phase_ms=self.phase_owner_cumulative(owner),
                 cumulative_phase_ms=self.phase_status_snapshot().cumulative_phase_ms,
-                feedback_source='followup-two-vote-visual' if followup else 'severe-one-vote-visual' if severe_step
+                feedback_source='rapid-judgement' if rapid else 'followup-two-vote-visual' if followup else 'severe-one-vote-visual' if severe_step
                     else 'joint-two-vote-visual' if joint_request else 'ordinary-single-tap' if simple_request else None,
             ), "requested")
+            if rapid:
+                self._phase_events[-1].update(
+                    rapid_accelerated=rapid_evidence.effect_sequence is not None and abs(delta_ms) > 30,
+                    rapid_action_tokens=tuple(d.commit.token for d in rapid_evidence.displays),
+                    rapid_grades=tuple(d.grade for d in rapid_evidence.displays),
+                    rapid_frames=tuple(d.frame for d in rapid_evidence.displays),
+                    rapid_started_s=rapid_evidence.started_s)
             if joint_request:
                 self._phase_events[-1].update(joint_action_tokens=tuple(ordinary_action_tokens),
                     joint_vote_times_s=joint_vote_times, visual_end_s=joint_visual_evidence.end_s,
@@ -3890,6 +3945,25 @@ class NativeMinitouchBackend:
             return True
         finally:
             self._phase_lock.release()
+
+    def _rapid_qualified(self, evidence, observed_s):
+        from .runtime_flags import early_feedback_enabled
+        tickets = getattr(self, '_feedback_tickets', None)
+        if (not isinstance(evidence, RapidEvidence) or not getattr(tickets, 'rapid_enabled', False)
+                or not getattr(self, '_simple_single_tap_feedback', False)
+                or not getattr(self, '_continuous_fast_feedback', False)
+                or not getattr(self, '_feedback_priority', False)
+                or not early_feedback_enabled() or not recovery_guard_enabled()
+                or getattr(self, '_calibration_feedback', False)
+                or getattr(self, '_feedback_ticket_disabled_reason', None)
+                or getattr(self, '_random_great_feedback_disabled_reason', None)
+                or (getattr(self, '_random_great_feedback_enabled', False) and not tickets._random_great_guard_enabled)
+                or not 0 <= self._clock() - observed_s <= .080):
+            return False
+        capability = getattr(self._session, 'supports_post_random_display_large_step', None)
+        if not callable(capability) or capability() is not True:
+            return False
+        return evidence.qualified(tickets, self.phase_status_snapshot(), self.phase_effect_snapshot(), observed_s)
 
     def _followup_supported(self, effect, delta, times, evidence, now):
         # 单槽消费时再核对同一份生效回执；不能沿用排队前的旧累计量。
@@ -4098,6 +4172,7 @@ class NativeMinitouchBackend:
             reason = None
             joint = getattr(self, '_phase_slot_joint', None)
             severe = getattr(self, '_phase_slot_severe', None)
+            rapid = getattr(self, '_phase_slot_rapid', None)
             if self._phase_closed or self._session_state != "running":
                 reason = "stopped"
             elif getattr(self, '_clock_mapping_failure', None) is not None:
@@ -4115,6 +4190,11 @@ class NativeMinitouchBackend:
                 reason = 'phase-effect-changed'
             elif now > expiry_s or now < observed_s:
                 reason = "expired"
+            elif rapid is not None and (not recovery_guard_enabled()
+                    or self.feedback_observation_snapshot() is None
+                    or not self._feedback_tickets.rapid_issued(rapid.displays[-1].commit)
+                    or rapid.effect_sequence != getattr(self.phase_effect_snapshot(), 'request_sequence', None)):
+                reason = 'rapid-evidence-changed'
             elif severe is not None and not self._severe_pending_qualified(severe, joint, sequence, delta_ms, now):
                 reason = 'severe-visual-evidence-expired-or-changed'
             elif (joint is not None and getattr(self, '_phase_slot_followup', None) is not None
@@ -4142,11 +4222,21 @@ class NativeMinitouchBackend:
                                            "waiting-touch-boundary", applied_s=now)
                 return
             else:
-                # 稀疏谱面允许跨 1.5 秒收集，但整个时钟误差区间须落在窗口内。
+                # 默认只看最近 1.5 秒，回执不足才复核稀疏开场。双押始终只计一组。
                 owner = self.phase_status_snapshot().owner
                 # 判定反馈独立提供方向证据；视觉锁相仍要求更精确的执行时钟。
                 maximum_clock_uncertainty_ms = 20.0 if owner == "feedback" else 1.0
                 recent, tail_age = self._phase_receipt_window(now, maximum_clock_uncertainty_ms)
+                window_seconds = 1.5
+                if (rapid is not None and owner == 'feedback' and len(recent) == 2
+                        and tail_age is not None and tail_age <= .5
+                        and rapid.sparse_opening(self._feedback_tickets, now)):
+                    # 仅补足第三份新鲜的执行回执，不延长方向票或触点等待期限。
+                    # 扩展不能用较旧的好样本覆盖近期的高残差。
+                    expanded, latest_age = self._phase_receipt_window(now, maximum_clock_uncertainty_ms, window_s=2.)
+                    if (len(expanded) == 3 and recent.keys() <= expanded.keys()
+                            and all(row[2] <= 40. for row in expanded.values())):
+                        recent, tail_age, window_seconds = expanded, latest_age, 2.
                 absolute_median = median([row[2] for row in recent.values()]) if recent else None
                 uncertainty = self._clock_uncertainty_ms
                 failed_checks = []
@@ -4164,7 +4254,7 @@ class NativeMinitouchBackend:
                 if tail_age is None or tail_age > .5:
                     failed_checks.append("stale-last-commit")
                 diagnostic = {"observed_s": now, "request_sequence": sequence, "owner": owner,
-                    "window_seconds": 1.5, "unique_commits": len(recent), "tail_age_s": tail_age,
+                    "window_seconds": window_seconds, "unique_commits": len(recent), "tail_age_s": tail_age,
                     "last_commit_age_s": tail_age,
                     "failed_checks": failed_checks,
                     "thresholds": {"minimum_commits": 3, "maximum_last_commit_age_s": .5,
@@ -4201,7 +4291,7 @@ class NativeMinitouchBackend:
                     source = self.phase_status_snapshot().feedback_source
                     if (source == 'followup-two-vote-visual' and abs(delta_ms) == 30.
                             or source == 'severe-one-vote-visual' and abs(delta_ms) in {30., 45.}
-                            or source == 'ordinary-single-tap' and abs(delta_ms) in {30., getattr(
+                            or source in {'ordinary-single-tap', 'rapid-judgement'} and abs(delta_ms) in {30., getattr(
                                 self, '_life_feedback_initial_step_ms', DEFAULT_FEEDBACK_INITIAL_STEP_MS)}):
                         reason = str(self._session.apply_future_phase(delta_ms, contact_available_s, post_random_display_large_step=True))
                     else:
@@ -4259,16 +4349,16 @@ class NativeMinitouchBackend:
             return 'effect-changed'
         return 'ready' if ready else 'quality-pending'
 
-    def _phase_receipt_window(self, now, maximum_clock_uncertainty_ms=1.0):
+    def _phase_receipt_window(self, now, maximum_clock_uncertainty_ms=1.0, *, window_s=1.5):
         valid = [row for row in self._phase_receipts if len(row) == 6 and row[5] is not None
                  and math.isfinite(row[5]) and 0 <= row[5] <= maximum_clock_uncertainty_ms]
         if getattr(self, '_native_clock_trial', False):
             mapped = {row.execution.command_cursor: row for row in self.mapped_execution_commit_snapshot(now)}
             recent = {row[0]: row for row in valid if row[0] in mapped
-                and now - 1.5 <= mapped[row[0]].host_lower_s and mapped[row[0]].host_upper_s <= now}
+                and now - window_s <= mapped[row[0]].host_lower_s and mapped[row[0]].host_upper_s <= now}
             age = min((now - mapped[cursor].host_lower_s for cursor in recent), default=None)
         else:
-            recent = {row[0]: row for row in valid if now - 1.5 <= row[1] - row[5] / 1000
+            recent = {row[0]: row for row in valid if now - window_s <= row[1] - row[5] / 1000
                       and row[1] + row[5] / 1000 <= now}
             age = min((now - (row[1] - row[5] / 1000) for row in recent.values()), default=None)
         return recent, age
@@ -4754,6 +4844,7 @@ class NativeMinitouchBackend:
             "chunk_timing": self._chunk_timing_report(),
             "frozen_offsets": dict(self._frozen_offsets),
             "frozen_timing_offset_ms": self._frozen_timing_offset_ms,
+            "task_opening_shift_ms": getattr(self, '_task_opening_shift_ms', 0),
             "startup_probe": self._startup_probe_report(),
             "executed_observation_supported": True,
             "executed_observation_complete": observation_complete,

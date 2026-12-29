@@ -955,6 +955,8 @@ class MedleyFlow:
         self.argv = argv
         self.settings = settings
         self.outer_task_id = outer_task_id_from_argv(argv)
+        from .task_opening_offset import TaskOpeningOffsetState
+        self.task_opening_state = TaskOpeningOffsetState()
         self.repository = LocalChartRepository(PROJECT_ROOT / "resource" / "charts")
         self.profile_store = RealtimeProfileStore(PROJECT_ROOT / "profiles")
         self.sessions = MedleySessionStore(PROJECT_ROOT / "profiles" / "medley-sessions")
@@ -1745,7 +1747,9 @@ class MedleyFlow:
                 or song.title_confidence < TRUSTED_TITLE_CONFIDENCE
             ),
         }
-        if not RealtimeProfilePlay().run(
+        play = RealtimeProfilePlay()
+        play.task_opening_state = getattr(self, "task_opening_state", None)
+        if not play.run(
             self.context,
             self.action_argv(
                 play_params, task_detail=getattr(getattr(self, "argv", None), "task_detail", None),
@@ -2318,6 +2322,8 @@ class MedleyFlow:
         failure: MedleyPlayFailure,
     ) -> bool:
         """将失败曲所在整组作废后回主页；次数只在完整三曲结算后推进。"""
+        if getattr(self, "task_opening_state", None) is not None:
+            self.task_opening_state.reset("play-recovery")
         if self.context.tasker.stopping:
             raise ScreenRefreshCancelled("task is stopping")
         completed_before = int(session.get("completed_before_round", 0))

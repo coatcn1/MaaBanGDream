@@ -190,6 +190,8 @@ class NativeMinitouchDevice:
         self._adb = adb_path
         self._serial = serial
         self._abi: str | None = None
+        self.collect_opening_identity = False
+        self.opening_identity: tuple[str, str] | None = None
         self._socket_name = "minitouch_maabangdream_" + "".join(
             random.choices(string.ascii_lowercase, k=7)
         )
@@ -541,7 +543,24 @@ class NativeMinitouchDevice:
             cls._raise_if_cancelled(cancel_event)
 
     def _detect_abi(self) -> str:
-        abi = self._run_adb("shell", "getprop", "ro.product.cpu.abi")
+        self.opening_identity = None
+        if self.collect_opening_identity:
+            # 与 ABI 复用一次预武装查询。选填信息读不到时仍按原 ABI 启动，不复用旧设备的偏移。
+            result = self._run_adb("shell",
+                "getprop ro.product.cpu.abi && { cat /proc/sys/kernel/random/boot_id 2>/dev/null"
+                " && getprop ro.build.fingerprint || true; }")
+            parts = result.splitlines()
+            abi = parts[0].strip() if parts else ""
+            if len(parts) == 3:
+                boot, build = parts[1].strip(), parts[2].strip()
+                try:
+                    value = UUID(boot)
+                    if value.int and str(value) == boot.lower() and 0 < len(build) <= 1024 and "\ufffd" not in build:
+                        self.opening_identity = (str(value), build)
+                except ValueError:
+                    pass
+        else:
+            abi = self._run_adb("shell", "getprop", "ro.product.cpu.abi")
         if not abi or "not found" in abi:
             raise MinitouchStartError("无法探测设备 ABI")
         return abi

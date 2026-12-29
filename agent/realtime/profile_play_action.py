@@ -18,10 +18,10 @@ import cv2
 
 try:
     from ..foreground_guard import require_game_foreground
-    from ..task_reporting import record_failure_reason
+    from ..task_reporting import record_failure_reason, current_task_opening_state
 except ImportError:  # AgentServer imports realtime as a top-level package.
     from foreground_guard import require_game_foreground
-    from task_reporting import record_failure_reason
+    from task_reporting import record_failure_reason, current_task_opening_state
 
 from maa.agent.agent_server import AgentServer
 from maa.context import Context
@@ -94,6 +94,9 @@ from .native_prearm import (
 from .playfield_monitor import PlayfieldDetector, PlayfieldLifecycleMonitor
 from .performance_state import performance_window
 from .native_feedback_audit import save_native_feedback_audit
+from .task_opening_offset import (
+    opening_trial_enabled, task_opening_binding,
+)
 
 
 REWARD_CONFIRM_TEMPLATE = PROJECT_ROOT / "resource" / "image" / "result_reward_confirm.png"
@@ -2337,8 +2340,21 @@ class RealtimeProfilePlay(CustomAction):
 
     def _run_guarded(self, context, argv, *, propagate_startup_failure: bool) -> bool:
         try:
-            return self._run(context, argv)
+            if getattr(self, "task_opening_state", None) is None:
+                try:
+                    self.task_opening_state = current_task_opening_state(argv)
+                except Exception as opening_error:
+                    self.task_opening_state = None
+                    print(f"RealtimeProfilePlay task_opening_warning={type(opening_error).__name__}: {opening_error}", flush=True)
+            success = self._run(context, argv)
+            opening_state = getattr(self, "task_opening_state", None)
+            if opening_state is not None and (not success or context.tasker.stopping):
+                opening_state.reset("stopped" if context.tasker.stopping else "play-failed")
+            return success
         except Exception as exc:
+            opening_state = getattr(self, "task_opening_state", None)
+            if opening_state is not None:
+                opening_state.reset("stopped" if context.tasker.stopping else "play-failed")
             if context.tasker.stopping:
                 return True
             if propagate_startup_failure and isinstance(exc, FinalCoverStartupFailure):
@@ -2347,6 +2363,9 @@ class RealtimeProfilePlay(CustomAction):
             safe_traceback()
             print(f"RealtimeProfilePlay failed={type(exc).__name__}: {exc}", flush=True)
             return False
+        finally:
+            # Maa 注册的 Action 可跨任务复用；拥有者始终留在外层任务，Action 不留旧引用。
+            self.task_opening_state = None
 
     @_continue_after_completed_play
     def _run(self, context: Context, argv: CustomAction.RunArg, *, confirm_completed) -> bool:
@@ -3075,6 +3094,8 @@ class RealtimeProfilePlay(CustomAction):
             )
         touch = None
         native_backend = None
+        opening_start = None
+        opening_state = getattr(self, "task_opening_state", None)
         try:
             if native_requested:
                 if selected_chart is None:
@@ -3087,7 +3108,46 @@ class RealtimeProfilePlay(CustomAction):
                         live_run.run_id,
                         selected_chart.path,
                     )
-                    native_backend.configure_timing_offset(timing_offset_ms)
+                    if opening_state is not None:
+                        try:
+                            enabled = opening_trial_enabled(
+                                native=native_requested, rehearsal=is_rehearsal,
+                                params=params, runtime_options=runtime_options,
+                            )
+                            identity_reader = getattr(native_backend, "task_opening_device_identity", None)
+                            binding = task_opening_binding(
+                                argv, settings, runtime_options, mode=run_mode, difficulty=difficulty,
+                                device_identity=(identity_reader() if enabled and callable(identity_reader) else None),
+                            ) if enabled else None
+                            opening_start = opening_state.begin(
+                                run_id=live_run.run_id, binding=binding,
+                                original_offset_ms=timing_offset_ms, enabled=enabled,
+                            )
+                            timing_offset_ms = opening_start.effective_offset_ms
+                            if opening_start.inherited_shift_ms and not callable(
+                                getattr(native_backend, "configure_task_opening_shift", None)
+                            ):
+                                raise RuntimeError("Native 缺少任务内开场补偿接口")
+                            print(f"RealtimeProfilePlay task_opening_offset={opening_state.report(opening_start)}", flush=True)
+                        except Exception as opening_error:
+                            # 候选是附加功能；读取或绑定失败退回原 Profile，不影响输入完整性门禁。
+                            opening_state.reset("opening-setup-error")
+                            timing_offset_ms = settings.timing_offset_ms
+                            opening_start = None
+                            print(f"RealtimeProfilePlay task_opening_warning={type(opening_error).__name__}: {opening_error}", flush=True)
+                    if opening_start is not None and opening_start.inherited_shift_ms:
+                        try:
+                            native_backend.configure_timing_offset(timing_offset_ms)
+                            native_backend.configure_task_opening_shift(opening_start.inherited_shift_ms)
+                        except Exception as opening_error:
+                            # 恢复冻结偏移也会清除 Native 内的借入量，不能留下半配置来源。
+                            opening_state.reset("opening-configure-error")
+                            timing_offset_ms = settings.timing_offset_ms
+                            opening_start = None
+                            native_backend.configure_timing_offset(timing_offset_ms)
+                            print(f"RealtimeProfilePlay task_opening_warning={type(opening_error).__name__}: {opening_error}", flush=True)
+                    else:
+                        native_backend.configure_timing_offset(timing_offset_ms)
                     configure_environment = getattr(native_backend, "configure_environment", None)
                     if callable(configure_environment):
                         configure_environment(getattr(settings, "environment", None))
@@ -3104,6 +3164,8 @@ class RealtimeProfilePlay(CustomAction):
                         f"{type(exc).__name__}: {exc}"
                     ) from exc
             controller = _fresh_foreground_controller(context)
+            if not native_requested and opening_state is not None:
+                opening_state.reset("legacy-run")
             # 仅在正式setup边界确认前台并重取代理，触控热路径不增加前台查询。
             touch = ControllerTouchDispatcher(
                 controller,
@@ -3376,6 +3438,20 @@ class RealtimeProfilePlay(CustomAction):
                     )
                     native_error.realtime_stats = stats
                     raise native_error
+            if opening_state is not None and opening_start is not None:
+                try:
+                    opening_report = opening_state.observe(
+                        opening_start, stats.native_report,
+                        completed=(stats.completed and not stats.cleanup_failed
+                                   and not stats.life_depleted and not stats.aborted_for_life
+                                   and not stats.life_failed),
+                        stopped=stats.stopped or context.tasker.stopping,
+                    )
+                    stats.native_report["task_opening_offset"] = opening_report
+                    print(f"RealtimeProfilePlay task_opening_offset={opening_report}", flush=True)
+                except Exception as opening_error:
+                    opening_state.reset("opening-observation-error")
+                    print(f"RealtimeProfilePlay task_opening_warning={type(opening_error).__name__}: {opening_error}", flush=True)
             if (
                 stats.completed and not stats.cleanup_failed
                 and not stats.aborted_for_life and not stats.life_failed

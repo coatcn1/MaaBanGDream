@@ -35,6 +35,7 @@ from .performance_settings_action import verified_settings
 from .playfield_monitor import PlayfieldDetector
 from .profile_action import PROJECT_ROOT
 from .profile_play_action import RealtimeProfilePlay, resolve_profile_for_settings_gate
+from .task_opening_offset import TaskOpeningOffsetState
 from .optional_diagnostics import OptionalDiagnostics
 from .profile_store import RealtimeProfileStore
 from .result_navigation import RESULT_ANIMATION_SKIP_POINT, STORY_NODES
@@ -588,6 +589,7 @@ class ContinuousRealtimeLive(CustomAction):
         )
 
         song_params = continuous_song_params(params)
+        task_opening_state = TaskOpeningOffsetState()
         recognizer = ContinuousFinalCoverRecognizer(
             LocalChartRepository(PROJECT_ROOT / "resource" / "charts"),
             difficulty,
@@ -651,7 +653,9 @@ class ContinuousRealtimeLive(CustomAction):
                 ),
                 task_detail=getattr(argv, "task_detail", None),
             )
-            return RealtimeProfilePlay()._run(context, song_argv)
+            play = RealtimeProfilePlay()
+            play.task_opening_state = task_opening_state
+            return play.run(context, song_argv)
 
         try:
             completed = run_continuous_listener(
