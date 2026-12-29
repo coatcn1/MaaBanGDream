@@ -103,7 +103,6 @@ $captures = Join-Path $packageRoot 'screencap'
 # 因此与开发启动脚本保持一致，指向 debug 根；父目录会与 recordings 去重。
 $maafwDebug = Join-Path $packageRoot 'debug'
 $mfaLogs = Join-Path $packageRoot 'logs'
-$instanceConfigDirectory = Join-Path $packageRoot 'config\instances'
 foreach ($directory in @(
     $profiles,
     $recordings,
@@ -169,32 +168,7 @@ $profileManagerJson = $profileManagerConfig | ConvertTo-Json -Depth 10
     [System.Text.UTF8Encoding]::new($false)
 )
 
-if (Test-Path -LiteralPath $instanceConfigDirectory) {
-    Get-ChildItem `
-        -LiteralPath $instanceConfigDirectory `
-        -Filter '*.json' `
-        -File | ForEach-Object {
-        $instance = Get-Content `
-            -LiteralPath $_.FullName `
-            -Raw `
-            -Encoding utf8 | ConvertFrom-Json
-        $instance | Add-Member `
-            -NotePropertyName 'ContinueRunningWhenError' `
-            -NotePropertyValue $false `
-            -Force
-        $instance | Add-Member `
-            -NotePropertyName 'AdbControlInputType' `
-            -NotePropertyValue 'MinitouchAndAdbKey' `
-            -Force
-        $instanceJson = $instance | ConvertTo-Json -Depth 100
-        [System.IO.File]::WriteAllText(
-            $_.FullName,
-            $instanceJson,
-            [System.Text.UTF8Encoding]::new($false)
-        )
-    }
-}
-
+# 实例启动设置由定制 MFA 在成功加载后应用，启动器不再重写用户配置。
 if ($NoLaunch) {
     Write-Host "Release configuration ready: $packageRoot"
     exit 0

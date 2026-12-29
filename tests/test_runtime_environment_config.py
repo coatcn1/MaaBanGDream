@@ -73,11 +73,12 @@ def test_launcher_exposes_manual_bestdori_sync_to_custom_mfa():
     assert "manifest_path = $chartManifest" in launch
 
 
-def test_launcher_propagates_framework_task_failures_to_mfa():
-    launch = (ROOT / "scripts/launch-mfa.ps1").read_text(encoding="utf-8")
-
-    assert "ContinueRunningWhenError" in launch
-    assert "Value $false" in launch
+def test_launcher_leaves_instance_config_to_custom_mfa():
+    for script in ("launch-mfa.ps1", "start-release.ps1"):
+        launch = (ROOT / "scripts" / script).read_text(encoding="utf-8-sig")
+        assert "config\\instances" not in launch
+        assert "ContinueRunningWhenError" not in launch
+        assert "AdbControlInputType" not in launch
 
 
 def test_launcher_patches_mfa_user_stop_status_race():

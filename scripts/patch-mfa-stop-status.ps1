@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)]
     [string]$MfaRoot,
     [string]$SourceRoot
@@ -139,6 +139,7 @@ $updaterProject = Join-Path $SourceRoot 'MFAUpdater\MFAUpdater.csproj'
 $applicationIcon = Join-Path $SourceRoot 'MFAAvalonia\Assets\logo.ico'
 $taskSource = Join-Path $SourceRoot 'MFAAvalonia\Helper\ValueType\MFATask.cs'
 $settingsSource = Join-Path $SourceRoot 'MFAAvalonia\Views\Pages\SettingsView.axaml'
+$instanceSource = Join-Path $SourceRoot 'MFAAvalonia\Configuration\InstanceConfiguration.cs'
 $versionCheckerSource = Join-Path $SourceRoot 'MFAAvalonia\Helper\VersionChecker.cs'
 $performanceSettingsView = Join-Path $SourceRoot 'MFAAvalonia\Views\UserControls\Settings\PerformanceProfileSettingsUserControl.axaml'
 $performanceSettingsModel = Join-Path $SourceRoot 'MFAAvalonia\ViewModels\UsersControls\Settings\PerformanceProfileSettingsUserControlModel.cs'
@@ -157,6 +158,7 @@ foreach ($required in (
     $taskSource,
     $settingsSource,
     $versionCheckerSource,
+    $instanceSource,
     $performanceSettingsView,
     $performanceSettingsModel,
     $focusHandlerSource
@@ -174,6 +176,11 @@ if (-not (Select-String -LiteralPath $settingsSource -SimpleMatch 'PerformancePr
 }
 if (-not (Select-String -LiteralPath $versionCheckerSource -SimpleMatch 'SupportsSelectedResourceUpdateSource' -Quiet)) {
     throw "Refusing to deploy MFA source without the custom Mirror startup guard: $SourceRoot"
+}
+
+# 启动器不再直接修改实例文件，旧版 MFA 缺少对应的启动设置。
+if (-not (Select-String -LiteralPath $instanceSource -SimpleMatch 'ApplyStartupDefaults(' -Quiet)) {
+    throw 'MFA source is missing in-memory instance startup defaults.'
 }
 
 & git -C $SourceRoot merge-base --is-ancestor $customizationCommit HEAD

@@ -38,6 +38,7 @@ def layout(tmp_path):
         "MFAAvalonia/Assets/logo.ico": b"icon",
         "MFAAvalonia/Helper/ValueType/MFATask.cs": b"patched task",
         "MFAAvalonia/Views/Pages/SettingsView.axaml": b"PerformanceProfileSettingsUserControl",
+        "MFAAvalonia/Configuration/InstanceConfiguration.cs": b"ApplyStartupDefaults(data);",
         "MFAAvalonia/Helper/VersionChecker.cs": b"SupportsSelectedResourceUpdateSource",
         "MFAAvalonia/Views/UserControls/Settings/PerformanceProfileSettingsUserControl.axaml": b"view",
         "MFAAvalonia/ViewModels/UsersControls/Settings/PerformanceProfileSettingsUserControlModel.cs": b"model",
@@ -104,6 +105,15 @@ try {
 
 def marker(layout):
     return layout["runtime"] / ".maabangdream-mfa-stop-status.json"
+
+
+def test_legacy_instance_configuration_is_rejected_before_deployment(layout, tmp_path):
+    put(layout["source"], "MFAAvalonia/Configuration/InstanceConfiguration.cs", b"legacy")
+    result = run_patcher(layout, tmp_path)
+    assert not result["ok"] and "startup defaults" in result["error"]
+    assert result["builds"] == 0
+    assert (layout["runtime"] / "MFAAvalonia.Core.dll").read_bytes() == b"old core"
+    assert not marker(layout).exists()
 
 
 def test_deploys_root_dependencies_repairs_nested_pkcs_and_backs_up(layout, tmp_path):
