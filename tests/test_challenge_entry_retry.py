@@ -65,6 +65,7 @@ sys.path.insert(0, str(Path(data['repo']) / 'tests'))
 from test_live_select import DeliveryContext
 from test_common_recover import Context as RecoveryContext
 from agent import live_select, common_recover, task_reporting
+from agent.realtime.vision_io import imread_unicode
 Library.open(Path(maa.__file__).parent / 'bin', agent_server=False)
 root = Path(data['root'])
 Toolkit.init_option(root / 'logs')
@@ -145,8 +146,26 @@ class Probe(CustomAction):
             return result
         if name == 'ChallengeEntryRecoverHome':
             fake = RecoveryContext()
+            unknown = np.zeros((720, 1280, 3), np.uint8)
+            lobby = unknown.copy()
+            for template, x, y in [('home_marker', 785, 615), ('home_live', 1100, 600)]:
+                marker = imread_unicode(Path(data['repo']) / 'resource/image' / (template + '.png'))
+                assert marker is not None
+                height, width = marker.shape[:2]
+                lobby[y:y+height, x:x+width] = marker
+            assert not common_recover.lobby_entry_usable(unknown)
+            assert common_recover.lobby_entry_usable(lobby)
+            fake.tasker.controller.image = unknown
+            original_back = fake.tasker.controller.post_click_key
+            def back(key):
+                result = original_back(key)
+                assert key == 4 and fake.tasker.controller.keys == [4]
+                # 必须退一步才显示大厅及可用入口，后续稳定采样不能继续发 BACK。
+                fake.tasker.controller.image = lobby
+                return result
+            fake.tasker.controller.post_click_key = back
             fake.run_recognition = lambda node, image: SimpleNamespace(
-                hit=node == 'ChallengeHomeMarker' and bool(fake.tasker.controller.keys), box=None)
+                hit=node in ('ChallengeHomeMarker', 'RecoveryHomeLiveMarker') and image is lobby, box=None)
             common_recover._wait_unless_stopping = lambda _, seconds: now.__setitem__(0, now[0] + seconds) or True
             assert common_recover.CommonRecover().run(fake, argv)
             assert fake.tasker.controller.keys == [4]

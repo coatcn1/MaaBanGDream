@@ -167,6 +167,12 @@
         "ManualFlowRecordingDuration",
         "ManualFlowRecordingTouches"
       ]
+    },
+    {
+      "name": "ReturnToLobby",
+      "label": "🏠 返回大厅",
+      "description": "从登录、弹窗或其他页面安全恢复到大厅主页后结束，不进入演出或自动消费。",
+      "entry": "ReturnToLobby"
     }
   ],
   "option": {

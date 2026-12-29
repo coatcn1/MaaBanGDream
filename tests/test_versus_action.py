@@ -108,7 +108,7 @@ def test_versus_pipeline_creates_room_and_returns_home():
     assert nodes["VersusSpeedSettingsGate"]["custom_action"] == (
         "RealtimeGameSpeedSettingsGate"
     )
-    assert nodes["VersusSpeedSettingsGate"]["next"] == ["VersusHomeLive"]
+    assert nodes["VersusSpeedSettingsGate"]["next"] == ["VersusHomeLive", "VersusHomeEntryRecover"]
     assert nodes["VersusLiveEntryTemplate"]["template"] == "versus/live_entry.png"
     assert nodes["VersusEnterLive"]["custom_action"] == "LiveSelectFind"
     assert nodes["VersusEnterLive"]["custom_action_param"]["expected"] == "竞演演出"

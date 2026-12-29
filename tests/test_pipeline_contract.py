@@ -172,7 +172,7 @@ def test_interface_references_existing_entry_and_resource():
         "AutoLive", "RealtimeLive", "CooperativeLive", "VersusLive",
         "ContinuousRealtimeLive",
         "RealtimeCalibration", "DailyFreeGacha", "ExchangeShop", "ChallengeLive",
-        "MedleyLive", "ManualFlowRecording",
+        "MedleyLive", "ManualFlowRecording", "ReturnToLobby",
     ]
     assert {
         task["name"]: task["label"] for task in interface["task"]
@@ -188,6 +188,7 @@ def test_interface_references_existing_entry_and_resource():
         "ChallengeLive": "🏆 挑战演出",
         "MedleyLive": "🎼 组曲演奏",
         "ManualFlowRecording": "📹 手动流程录像",
+        "ReturnToLobby": "🏠 返回大厅",
     }
     assert interface["resource"][0]["path"] == ["./resource"]
     nodes = {}

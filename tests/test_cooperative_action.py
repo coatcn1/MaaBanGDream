@@ -1337,7 +1337,7 @@ def test_cooperative_pipeline_is_one_round_and_backs_out_of_repeat_popup():
         "RealtimeGameSpeedSettingsGate"
     )
     assert nodes["CooperativeSpeedSettingsGate"]["next"] == [
-        "CooperativeHomeLive"
+        "CooperativeHomeLive", "CooperativeHomeEntryRecover"
     ]
     assert nodes["CooperativeRun"]["next"] == ["CooperativeReturnHome"]
     assert nodes["CooperativeReturnHome"]["next"] == ["CooperativeComplete"]

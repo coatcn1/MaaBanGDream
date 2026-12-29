@@ -68,7 +68,7 @@ class Context:
 
 
 def argv(**params):
-    return SimpleNamespace(custom_action_param=json.dumps(params))
+    return SimpleNamespace(custom_action_param=json.dumps({"home_ready_node": "", "home_stable_ms": 0, **params}))
 
 
 def test_absent_process_is_started_before_home_detection(monkeypatch):

@@ -294,5 +294,12 @@
   "TaskReportVisible": {
     "recognition": "DirectHit",
     "action": "DoNothing"
+  },
+  "RecoveryHomeLiveMarker": {
+    "recognition": "TemplateMatch",
+    "template": "home_live.png",
+    "roi": [1080, 570, 195, 150],
+    "threshold": 0.82,
+    "action": "DoNothing"
   }
 }

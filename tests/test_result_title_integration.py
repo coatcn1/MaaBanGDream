@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from itertools import chain, repeat
 from types import SimpleNamespace
 
 import numpy as np
@@ -33,14 +34,18 @@ def test_title_return_interrupts_before_reading_scores_or_back(cooperative, dial
 
 @pytest.mark.parametrize("back_only", [False, True])
 def test_title_return_cancels_exit_and_waits_for_login_without_back(monkeypatch, back_only):
-    ctx = Context({"AutoLiveHomeMarker": [False, False, False, True],
+    ctx = Context({"AutoLiveHomeMarker": [False, False, False] + [True] * 20,
+                   "RecoveryHomeLiveMarker": [True] * 20,
                    "QuitConfirmCancel": [True, False, False, False, False],
                    "AutoLiveLoginScreenMarker": [True]})
     controller = ctx.tasker.controller
     title = title_frame()
     blank = np.zeros_like(title)
-    controller.image = iter([title_frame(quit_dialog=True), title, title, blank, blank])
-    monkeypatch.setattr(common_recover, "_wait_unless_stopping", lambda *_: True)
+    controller.image = chain([title_frame(quit_dialog=True), title, title], repeat(blank))
+    clock = Clock()
+    monkeypatch.setattr(common_recover.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(common_recover, "lobby_entry_usable", lambda _: True)
+    monkeypatch.setattr(common_recover, "_wait_unless_stopping", lambda _ctx, seconds: (clock.sleep(max(seconds, .1)), True)[1])
     if back_only:
         assert common_recover.CommonRecover().run(ctx, argv(home_node="AutoLiveHomeMarker",
             back_only=True, modal_cancel_nodes=["QuitConfirmCancel"], restart_limit=0))
