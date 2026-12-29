@@ -99,7 +99,7 @@ def test_versus_interface_exposes_room_types_difficulties_and_flow_options():
 
 def test_versus_pipeline_creates_room_and_returns_home():
     nodes = load(ROOT / "resource" / "pipeline" / "versus_live.json")
-    assert nodes["VersusLive"]["next"] == ["VersusProcessConflictGuard"]
+    assert nodes["VersusLive"]["next"] == ["VersusLiveStaminaRefillConfigure"]
     assert nodes["VersusEntryConfigure"]["custom_action"] == "VersusLiveConfigure"
     assert nodes["VersusEntryConfigure"]["custom_action_param"] == {
         "reset": True, "entry_method": "confirm",

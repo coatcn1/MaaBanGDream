@@ -3,18 +3,7 @@
     "recognition": "DirectHit",
     "action": "DoNothing",
     "next": [
-      "ExchangeShopProcessConflictGuard"
-    ]
-  },
-  "ExchangeShopProcessConflictGuard": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "ProcessConflictGuard",
-    "next": [
       "ExchangeShopModeConfigure"
-    ],
-    "on_error": [
-      "ExchangeShopFailure"
     ]
   },
   "ExchangeShopModeConfigure": {

@@ -127,7 +127,6 @@ class RealtimeProfileStore:
     HIGH_DIFFICULTIES = ("Expert", "Special")
     SELECTION_FILE = "selection.json"
     DEFAULT_RUNTIME_OPTIONS = {
-        "skip_process_conflict_cleanup": False,
         "skip_result_check": False,
         "live_boost_settings_enabled": True,
         "live_boost_target": 3,
@@ -244,9 +243,6 @@ class RealtimeProfileStore:
     def _validated_runtime_options(cls, options: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(options, dict):
             raise ValueError("runtime_options 必须是 JSON 对象")
-        skip_conflict_cleanup = options.get("skip_process_conflict_cleanup", False)
-        if not isinstance(skip_conflict_cleanup, bool):
-            raise ValueError("skip_process_conflict_cleanup must be boolean")
         skip_result_check = options.get("skip_result_check", False)
         if not isinstance(skip_result_check, bool):
             raise ValueError("skip_result_check 必须是布尔值")
@@ -336,7 +332,6 @@ class RealtimeProfileStore:
                 )
             speeds[difficulty] = speed
         return {
-            "skip_process_conflict_cleanup": skip_conflict_cleanup,
             "skip_result_check": skip_result_check,
             "live_boost_settings_enabled": live_boost_settings_enabled,
             "live_boost_target": live_boost_target,

@@ -4,7 +4,6 @@
     "Expert": "expert-20260905233716.json"
   },
   "runtime_options": {
-    "skip_process_conflict_cleanup": false,
     "note_speed_settings_enabled": false,
     "chart_prediction_enabled": true,
     "chart_predict_presses": true,

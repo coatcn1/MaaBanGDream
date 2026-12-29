@@ -179,7 +179,7 @@ def test_runtime_options_default_to_speed_only_settings(tmp_path):
     assert "note_skin_type" not in options
     assert "judgement_assist_effect" not in options
     assert "tap_effect" not in options
-    assert options["skip_process_conflict_cleanup"] is False
+    assert "skip_process_conflict_cleanup" not in options
     assert options["skip_result_check"] is False
     assert options["bestdori_auto_update_enabled"] is True
     assert options["bestdori_auto_update_interval_hours"] == 24
@@ -237,15 +237,23 @@ def test_cooperative_loading_guard_rejects_non_boolean(tmp_path, value):
         })
 
 
-def test_runtime_options_persist_process_conflict_cleanup_switch(tmp_path):
+@pytest.mark.parametrize("value", [False, True, None, "obsolete"])
+def test_runtime_options_ignore_removed_process_cleanup_switch(tmp_path, value):
+    state = {
+        "version": 1,
+        "pinned": {},
+        "runtime_options": {"skip_process_conflict_cleanup": value, "skip_result_check": True},
+    }
+    (tmp_path / "selection.json").write_text(json.dumps(state), encoding="utf-8")
     store = RealtimeProfileStore(tmp_path)
-    options = store.runtime_options()
-    options["skip_process_conflict_cleanup"] = True
 
-    updated = store.update_runtime_options(options)
+    loaded = store.runtime_options()
+    assert "skip_process_conflict_cleanup" not in loaded
+    assert loaded["skip_result_check"] is True
 
-    assert updated["skip_process_conflict_cleanup"] is True
-    assert store.runtime_options()["skip_process_conflict_cleanup"] is True
+    updated = store.update_runtime_options(state["runtime_options"])
+    assert "skip_process_conflict_cleanup" not in updated
+    assert store.runtime_options() == loaded
 
 
 def test_runtime_options_persist_result_check_switch(tmp_path):

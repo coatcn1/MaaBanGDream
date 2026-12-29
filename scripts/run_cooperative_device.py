@@ -177,8 +177,6 @@ def safe_override(runtime: Path, supplied: dict, engine: str) -> dict:
     configured = selection.get('runtime_options', {}).get('native_realtime_enabled', False)
     if configured is not (engine == 'native'):
         raise DeviceSafetyError('Prepared runtime Profile options disagree with --engine')
-    if selection.get('runtime_options', {}).get('skip_process_conflict_cleanup', False):
-        raise DeviceSafetyError('ALAS process conflict protection must remain enabled')
     return result
 
 

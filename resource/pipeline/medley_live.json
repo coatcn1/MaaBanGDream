@@ -3,7 +3,7 @@
     "recognition": "DirectHit",
     "action": "DoNothing",
     "next": [
-      "MedleyProcessConflictGuard"
+      "MedleyLiveStaminaRefillConfigure"
     ],
     "focus": {
       "Node.Action.Starting": {
@@ -19,17 +19,6 @@
         ]
       }
     }
-  },
-  "MedleyProcessConflictGuard": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "ProcessConflictGuard",
-    "next": [
-      "MedleyLiveStaminaRefillConfigure"
-    ],
-    "on_error": [
-      "MedleyFailure"
-    ]
   },
   "MedleyTourTypeConfigure": {
     "recognition": "DirectHit",

@@ -3,34 +3,8 @@
     "recognition": "DirectHit",
     "action": "DoNothing",
     "next": [
-      "DailyFreeGachaProcessConflictGuard"
-    ]
-  },
-  "DailyFreeGachaProcessConflictGuard": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "ProcessConflictGuard",
-    "next": [
       "DailyFreeGachaRecover"
-    ],
-    "on_error": [
-      "DailyFreeGachaFailure"
-    ],
-    "focus": {
-      "Node.Action.Starting": {
-        "content": "正在检测其他程序占用",
-        "display": [
-          "log"
-        ]
-      },
-      "Node.Action.Failed": {
-        "content": "❌ 检测到其他程序占用，本次任务已安全停止",
-        "display": [
-          "log",
-          "toast"
-        ]
-      }
-    }
+    ]
   },
   "DailyFreeGachaRecover": {
     "recognition": "DirectHit",

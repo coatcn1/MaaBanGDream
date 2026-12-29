@@ -3,18 +3,7 @@
     "recognition": "DirectHit",
     "action": "DoNothing",
     "next": [
-      "ManualFlowRecordingProcessConflictGuard"
-    ]
-  },
-  "ManualFlowRecordingProcessConflictGuard": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "ProcessConflictGuard",
-    "next": [
       "ManualFlowRecordingQualityGate"
-    ],
-    "on_error": [
-      "ManualFlowRecordingFailure"
     ]
   },
   "ManualFlowRecordingQualityGate": {

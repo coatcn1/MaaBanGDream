@@ -409,9 +409,7 @@ if (Test-Path -LiteralPath $instanceConfigDirectory) {
 & $mfaStopStatusPatch -MfaRoot $MfaRoot
 $mfaExe = Join-Path $MfaRoot 'MaaBanGDream.exe'
 
-# Every Agent child launched by this MFA process inherits the same session id.
-# The ALAS conflict guard uses it to allow cleanup only after a first warning
-# in this exact MFA session; restarting MFA invalidates that authorization.
+# 同一 MFA 启动的 Agent 子进程共享体力消费会话标识。
 $env:MAABANGDREAM_MFA_SESSION_ID = [Guid]::NewGuid().ToString('N')
 $env:MAABANGDREAM_MFA_ROOT = $MfaRoot
 try {

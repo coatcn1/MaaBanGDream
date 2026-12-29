@@ -28,7 +28,7 @@ Recorder 的实时入口只做非阻塞入队；队列饱和时丢弃诊断帧�
 
 第一阶段结果中的 `stage_timings_ms.capture` 和 `frame_interval_outliers[].dominant_stage` 用于确认截图卡顿。只测试设备支持的无损截图方式；专用 CLI 复用 `LatestFrameObserver`，为每个候选建立独立控制器并连续执行三轮、每轮五分钟。
 
-使用固定 Conda Python 运行专用 CLI。命令默认只校验计划并输出 `mode:"dry-run"`，不会连接控制器；只有显式加入 `--execute` 才执行正式基准。正式执行前必须完全关闭 MFA 和 ALAS，避免多个控制器争用同一模拟器。CLI 仅允许 `EmulatorExtras`、`RawByNetcat`、`RawWithGzip`、`Encode` 与 `EncodeToFileAndPull`；有损的 `MinicapDirect`、`MinicapStream` 会被硬拒绝，不能作为候选或回退。
+使用固定 Conda Python 运行专用 CLI。命令默认只校验计划并输出 `mode:"dry-run"`，不会连接控制器。只有显式加入 `--execute` 才执行正式基准。执行前关闭 MFA，避免占用同一设备。CLI 仅允许 `EmulatorExtras`、`RawByNetcat`、`RawWithGzip`、`Encode` 与 `EncodeToFileAndPull`。有损的 `MinicapDirect`、`MinicapStream` 会被硬拒绝，不能作为候选或回退。
 
 ```powershell
 $python = '..\.tools\Miniconda3\envs\maabangdream\python.exe'
@@ -42,7 +42,7 @@ $python = '..\.tools\Miniconda3\envs\maabangdream\python.exe'
   --backend EncodeToFileAndPull `
   --baseline-backend EmulatorExtras
 
-# 关闭 MFA/ALAS 并复核计划后，才允许正式执行。
+# 关闭 MFA 并复核计划后执行。
 & $python scripts\benchmark_screencap_backends.py `
   --backend EmulatorExtras `
   --backend RawByNetcat `

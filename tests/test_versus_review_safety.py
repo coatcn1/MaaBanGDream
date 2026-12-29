@@ -275,9 +275,7 @@ def test_versus_normal_configuration_and_start_do_not_require_trial_env(monkeypa
     assert len(started) == 1
     assert started[0]["room_type"] == "free"
     nodes = json.loads((versus.PROJECT_ROOT / "resource/pipeline/versus_live.json").read_text(encoding="utf-8"))
-    assert nodes["VersusLive"]["next"] == ["VersusProcessConflictGuard"]
-    assert nodes["VersusProcessConflictGuard"]["custom_action"] == "ProcessConflictGuard"
-    assert nodes["VersusProcessConflictGuard"]["next"] == ["VersusLiveStaminaRefillConfigure"]
+    assert nodes["VersusLive"]["next"] == ["VersusLiveStaminaRefillConfigure"]
     configure = nodes["VersusLiveStaminaRefillConfigure"]
     assert configure["custom_action"] == "StaminaRefillConfigure"
     assert configure["custom_action_param"]["stamina_refill_enabled"] is False

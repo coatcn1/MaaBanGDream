@@ -18,7 +18,7 @@ def source_tree(tmp_path):
         'CommonRecover': {'custom_action': 'CommonRecover', 'custom_action_param': {'restart_limit': 2}},
         'AliasRecover': {'custom_action': 'CommonRecover'}})
     write_json(source / 'profiles/selection.json', {'version': 1, 'runtime_options': {
-        'native_realtime_enabled': False, 'skip_process_conflict_cleanup': False}})
+        'native_realtime_enabled': False}})
     (source / 'profiles/user-profile.json').write_text('original user data', encoding='utf-8')
     return source
 
@@ -192,7 +192,7 @@ def test_partial_node_extensions_keep_effective_baseline_recovery_parameters(tmp
     assert result['AliasRecover']['custom_action_param'] == dict(params, reboot_emulator_on_failure=False)
 
 
-def test_engine_and_alas_guard_must_match_prepared_runtime(tmp_path):
+def test_engine_must_match_prepared_runtime_and_removed_option_is_ignored(tmp_path):
     source = source_tree(tmp_path)
     runtime = tmp_path / 'guest.mbdruntime'
     runner.prepare_runtime(source, runtime, {})
@@ -200,8 +200,8 @@ def test_engine_and_alas_guard_must_match_prepared_runtime(tmp_path):
         runner.safe_override(runtime, {}, 'native')
     selection = runtime / 'profiles/selection.json'
     write_json(selection, {'runtime_options': {'skip_process_conflict_cleanup': True}})
-    with pytest.raises(DeviceSafetyError, match='ALAS'):
-        runner.safe_override(runtime, {}, 'legacy')
+    result = runner.safe_override(runtime, {}, 'legacy')
+    assert result['CommonRecover']['custom_action_param']['reboot_emulator_on_failure'] is False
 
 
 class Job:

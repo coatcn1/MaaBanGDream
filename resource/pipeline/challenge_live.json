@@ -3,7 +3,7 @@
     "recognition": "DirectHit",
     "action": "DoNothing",
     "next": [
-      "ChallengeProcessConflictGuard"
+      "ChallengeRecover"
     ],
     "focus": {
       "Node.Action.Starting": {
@@ -16,32 +16,6 @@
         "content": "挑战演出任务启动检查已开始",
         "display": [
           "log"
-        ]
-      }
-    }
-  },
-  "ChallengeProcessConflictGuard": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "ProcessConflictGuard",
-    "next": [
-      "ChallengeRecover"
-    ],
-    "on_error": [
-      "ChallengeFailure"
-    ],
-    "focus": {
-      "Node.Action.Starting": {
-        "content": "正在检测其他程序占用",
-        "display": [
-          "log"
-        ]
-      },
-      "Node.Action.Failed": {
-        "content": "❌ 检测到其他程序占用，本次任务已安全停止",
-        "display": [
-          "log",
-          "toast"
         ]
       }
     }

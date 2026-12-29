@@ -3,7 +3,7 @@
     "recognition": "DirectHit",
     "action": "DoNothing",
     "next": [
-      "VersusProcessConflictGuard"
+      "VersusLiveStaminaRefillConfigure"
     ],
     "focus": {
       "Node.Action.Starting": {
@@ -19,17 +19,6 @@
         ]
       }
     }
-  },
-  "VersusProcessConflictGuard": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "ProcessConflictGuard",
-    "next": [
-      "VersusLiveStaminaRefillConfigure"
-    ],
-    "on_error": [
-      "VersusFailure"
-    ]
   },
   "VersusRecover": {
     "recognition": "DirectHit",
