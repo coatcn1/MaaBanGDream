@@ -1,0 +1,49 @@
+{
+  "ReturnToLobby": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "CommonRecover",
+    "custom_action_param": {
+      "home_node": "AutoLiveHomeMarker",
+      "home_ready_node": "RecoveryHomeLiveMarker",
+      "home_stable_ms": 500,
+      "modal_cancel_nodes": [
+        "QuitConfirmCancel"
+      ],
+      "click_nodes": [
+        "AutoLiveLoginNext",
+        "AutoLiveCommonClose",
+        "AutoLiveStorySkipConfirmLarge",
+        "AutoLiveStorySkipConfirm",
+        "AutoLiveStorySkip",
+        "AutoLiveStoryMenu"
+      ],
+      "escape_interval_ms": 1500,
+      "escape_timeout_ms": 60000,
+      "restart_limit": 1,
+      "restart_wait_ms": 5000,
+      "startup_grace_ms": 12000,
+      "package": "com.bilibili.star.bili"
+    },
+    "focus": {
+      "Node.Action.Starting": {
+        "content": "正在恢复大厅主页",
+        "display": [
+          "log"
+        ]
+      },
+      "Node.Action.Succeeded": {
+        "content": "已到达大厅主页",
+        "display": [
+          "log"
+        ]
+      },
+      "Node.Action.Failed": {
+        "content": "无法安全返回大厅，请检查当前页面",
+        "display": [
+          "log"
+        ]
+      }
+    }
+  }
+}

@@ -18,12 +18,14 @@ try:
     from .task_reporting import log_task
     from .realtime.vision_io import imwrite_unicode
     from .realtime.result_title_screen import identify_result_title_screen
+    from .login_screen import login_title_visible, lobby_entry_usable
 except ImportError:  # AgentServer loads this module from the agent directory.
     from foreground_guard import ForegroundAppMismatch, foreground_package, require_game_foreground
     from screen_refresh import ScreenRefreshCancelled, capture_image
     from task_reporting import log_task
     from realtime.vision_io import imwrite_unicode
     from realtime.result_title_screen import identify_result_title_screen
+    from login_screen import login_title_visible, lobby_entry_usable
 
 
 def _params(raw: Any) -> dict[str, Any]:
@@ -188,8 +190,9 @@ class CommonRecover(CustomAction):
         params = _params(argv.custom_action_param)
         home_node = str(params.get("home_node", "HomeMarker"))
         interval = int(params.get("escape_interval_ms", 1500)) / 1000
-        home_stable_seconds = max(0, int(params.get("home_stable_ms", 0))) / 1000
-        timeout = int(params.get("escape_timeout_ms", 60000)) / 1000
+        home_ready_node = str(params.get("home_ready_node", "RecoveryHomeLiveMarker"))
+        home_stable_seconds = max(0, int(params.get("home_stable_ms", 500))) / 1000
+        timeout = min(60.0, max(.001, int(params.get("escape_timeout_ms", 60000)) / 1000))
         package = str(params.get("package", "com.bilibili.star.bili"))
         restart_limit = int(params.get("restart_limit", 2))
         restart_wait = int(params.get("restart_wait_ms", 5000)) / 1000
@@ -268,22 +271,7 @@ class CommonRecover(CustomAction):
             back_acceleration_click_point = None
         login_start_node = str(params.get("login_start_node", ""))
         login_start_target = params.get("login_start_target")
-        login_tap_target = params.get("login_tap_target")
-        login_marker_priority_attempts = max(
-            1, int(params.get("login_marker_priority_attempts", 3))
-        )
-        escape_after_login_start = bool(params.get("escape_after_login_start", False))
-        login_mode = (
-            escape_after_login_start
-            and bool(login_start_node)
-            and isinstance(login_start_target, (list, tuple))
-            and len(login_start_target) == 2
-        )
-        tap_anywhere_mode = (
-            login_mode
-            and isinstance(login_tap_target, (list, tuple))
-            and len(login_tap_target) == 2
-        )
+        login_mode = bool(login_start_node)
         if login_mode and "startup_grace_ms" not in params:
             startup_grace = 12.0
         controller = context.tasker.controller
@@ -301,15 +289,13 @@ class CommonRecover(CustomAction):
         while restart <= restart_limit + (1 if emulator_rebooted else 0):
             restart_round = restart
             restart += 1
-            login_started = not login_mode
             login_seen = False
-            login_tap_attempted = False
-            login_recovery_active = False
-            login_marker_attempts = 0
             title_taps = 0
             next_title_tap = 0.
+            last_title_seen = float("-inf")
             resource_download_clicked = False
             resource_download_visible = False
+            download_exit_budget_started = False
             resource_download_deadline: float | None = None
             exiting_failed_live = False
             iteration_grace = max(startup_grace, 30.0) if app_started else startup_grace
@@ -317,6 +303,7 @@ class CommonRecover(CustomAction):
             deadline = time.monotonic() + timeout
             escape_count = 0
             home_candidate_since: float | None = None
+            home_confirmation_until = time.monotonic() + .75
             home_confirmation_pending = (
                 home_stable_seconds > 0
                 and bool(params.get("home_confirmation_pending", False))
@@ -395,18 +382,46 @@ class CommonRecover(CustomAction):
                         if not _wait_unless_stopping(context, interval):
                             return True
                         continue
-                # 数据下载确认框与退出确认框都含灰底“取消”按钮，通用退出
-                # 确认的取消模板会误命中下载框（实测 0.952，高于 0.9 阈值），
-                # 导致机器人把下载当成退出确认而点“取消”、随后 ESC 退回
-                # 标题页。这里先只做识别：下载框在场时跳过本帧的通用取消
-                # 分支，真正的“下载”点击仍放在主页检查之后统一执行。
-                download_confirm_present = False
-                if resource_download_click_node:
-                    result = context.run_recognition(
-                        resource_download_click_node,
-                        image,
-                    )
-                    download_confirm_present = bool(result and result.hit)
+                # 下载是已知阶段，必须先于取消和主页；即使主页从蒙层后透出也不能提前结束。
+                download_result = (context.run_recognition(resource_download_click_node, image)
+                                   if resource_download_click_node else None)
+                download_confirm_present = bool(download_result and download_result.hit)
+                download_page_visible = any(
+                    bool((result := context.run_recognition(node, image)) and result.hit)
+                    for node in resource_download_page_nodes
+                )
+                if download_confirm_present or download_page_visible:
+                    now = time.monotonic()
+                    if resource_download_deadline is None:
+                        resource_download_deadline = now + resource_download_timeout
+                    if now >= resource_download_deadline:
+                        log_task("游戏启动", "资源下载", "ERROR", "数据下载超过等待上限，保留现场")
+                        return False
+                    if (download_confirm_present and not resource_download_clicked
+                            and download_result.box):
+                        if context.tasker.stopping:
+                            return True
+                        box = download_result.box
+                        context.tasker.controller.post_click(box.x + box.w // 2, box.y + box.h // 2).wait()
+                        resource_download_clicked = True
+                        log_task("游戏启动", "资源下载", "INFO", "已点击下载，等待资源更新完成")
+                    resource_download_visible = True
+                    login_seen = True
+                    home_candidate_since = None
+                    home_confirmation_pending = False
+                    deadline = min(resource_download_deadline, now + timeout)
+                    if not _wait_unless_stopping(context, interval):
+                        return True
+                    continue
+                if resource_download_visible:
+                    resource_download_visible = False
+                    # 只在确实离开已知下载页时开启一次新的未知页预算。
+                    now = time.monotonic()
+                    if not download_exit_budget_started:
+                        deadline = now + timeout
+                        download_exit_budget_started = True
+                    grace_deadline = now + max(startup_grace, 12.)
+
                 modal_dismissed = False
                 if not exiting_failed_live and not download_confirm_present:
                     for node in modal_cancel_nodes:
@@ -431,16 +446,49 @@ class CommonRecover(CustomAction):
                 if modal_dismissed:
                     if home_stable_seconds > 0:
                         home_confirmation_pending = True
+                        home_confirmation_until = time.monotonic() + .75
                         home_candidate_since = None
                     if not _wait_unless_stopping(context, interval):
                         return True
                     continue
+                initial_result_recovery = back_only and restart_round == 0
+                title_state = identify_result_title_screen(image) if result_title_guard else None
+                ordinary_title = not initial_result_recovery and login_title_visible(image)
+                if not initial_result_recovery:
+                    safe_nodes = [node for node in dict.fromkeys([*click_nodes, *story_click_nodes])
+                                  if node not in {"AutoLiveLoginTap", "LoginTapToStart", login_start_node}
+                                  and not ((title_state or ordinary_title) and node.endswith("StoryMenu"))]
+                    handled = False
+                    for node in safe_nodes:
+                        result = context.run_recognition(node, image)
+                        if not result or not result.hit or not result.box:
+                            continue
+                        if context.tasker.stopping:
+                            return True
+                        box = result.box
+                        context.tasker.controller.post_click(box.x + box.w // 2, box.y + box.h // 2).wait()
+                        login_seen = True
+                        home_candidate_since = None
+                        home_confirmation_pending = False
+                        grace_deadline = time.monotonic() + 12.
+                        log_task("游戏启动", "登录", "INFO", f"处理登录遮挡或剧情节点：{node}")
+                        handled = True
+                        break
+                    if handled:
+                        if not _wait_unless_stopping(context, interval):
+                            return True
+                        continue
                 result = context.run_recognition(home_node, image)
-                if result and result.hit:
+                home_visible = bool(result and result.hit)
+                if home_visible and home_ready_node:
+                    entry = context.run_recognition(home_ready_node, image)
+                    home_visible = bool(entry and entry.hit and lobby_entry_usable(image))
+                if home_visible:
                     if home_stable_seconds > 0:
                         # 主页可能只是 BACK 后弹窗出现前的一帧；确认期间只采样，
                         # 不能再用 BACK 打开退出框，也不能拿取消动画帧当已送达。
                         home_confirmation_pending = True
+                        home_confirmation_until = time.monotonic() + .75
                         now = time.monotonic()
                         if home_candidate_since is None:
                             home_candidate_since = now
@@ -457,130 +505,43 @@ class CommonRecover(CustomAction):
                     )
                     return True
                 home_candidate_since = None
-                # 标题画面上的退出弹窗也有取消按钮。取消之后不能把标题页当成
-                # 主页动画一直等待，更不能用结算 BACK 重新打开退出框。
-                title_state = identify_result_title_screen(image) if result_title_guard else None
-                if title_state:
+                # 结算初始阶段仍只认原有双装饰强证据；普通登录另用固定文字与菜单联合证据。
+                now = time.monotonic()
+                if ordinary_title or title_state:
                     home_confirmation_pending = False
-                if home_confirmation_pending and not download_confirm_present:
-                    # 已点取消后，模板低分通常属于关闭动画。保持无输入等待，
-                    # 直到弹窗消失且主页连续稳定；整体仍受恢复超时预算约束。
-                    if not _wait_unless_stopping(context, 0.05):
-                        return True
-                    continue
-                if download_confirm_present:
-                    home_confirmation_pending = False
-
-                # Resource updates are a recognised login phase, not an
-                # unknown page. Click Download once, then keep the recovery
-                # loop passive while the stable page title remains visible.
-                # This must run before the ESC-only login recovery branch or
-                # BACK can cancel/interfere with an in-progress download.
-                if resource_download_click_node and not resource_download_clicked:
-                    result = context.run_recognition(
-                        resource_download_click_node,
-                        image,
-                    )
-                    if result and result.hit and result.box:
-                        if context.tasker.stopping:
-                            return True
-                        box = result.box
-                        controller.post_click(
-                            box.x + box.w // 2,
-                            box.y + box.h // 2,
-                        ).wait()
-                        now = time.monotonic()
-                        resource_download_clicked = True
-                        resource_download_visible = True
-                        resource_download_deadline = now + resource_download_timeout
-                        login_started = True
-                        login_seen = True
-                        login_recovery_active = True
-                        deadline = now + timeout
-                        log_task(
-                            "游戏启动",
-                            "资源下载",
-                            "INFO",
-                            "识别到数据下载页面，已点击“下载”并等待完成",
-                        )
-                        if not _wait_unless_stopping(context, interval):
-                            return True
-                        continue
-
-                # 数据下载进行中：识别到稳定页面标题或进度标记后被动等待，
-                # 不在下载期间发送 BACK/ESC 或点击取消。
-                download_page_visible = False
-                for resource_download_page_node in resource_download_page_nodes:
-                    result = context.run_recognition(
-                        resource_download_page_node,
-                        image,
-                    )
-                    if result and result.hit:
-                        download_page_visible = True
-                        break
-                if download_page_visible:
-                    now = time.monotonic()
-                    if resource_download_deadline is None:
-                        resource_download_deadline = now + resource_download_timeout
-                    if now >= resource_download_deadline:
-                        log_task(
-                            "游戏启动",
-                            "资源下载",
-                            "ERROR",
-                            "数据下载页面持续超过 20 分钟，停止自动等待",
-                        )
-                        return False
-                    resource_download_visible = True
-                    login_started = True
-                    login_seen = True
-                    login_recovery_active = True
-                    # Keep the ordinary 60-second recovery deadline alive,
-                    # while the independent 20-minute bound remains fixed.
-                    deadline = min(
-                        resource_download_deadline,
-                        now + timeout,
-                    )
-                    if not _wait_unless_stopping(context, interval):
-                        return True
-                    continue
-                if resource_download_visible:
-                    # The known download page disappeared. Re-enter the
-                    # normal title/login state machine instead of carrying
-                    # ESC-only recovery state across the transition.
-                    resource_download_visible = False
-                    login_recovery_active = False
-                    login_started = not login_mode
-                    login_marker_attempts = 0
-                    now = time.monotonic()
-                    deadline = now + timeout
-                    grace_deadline = now + startup_grace
-
-                if title_state:
-                    # 下载确认、下载进度和弹窗取消均已优先处理。未消失的退出窗
-                    # 只等待，标题登录沿用原标记和目标，重试不延长恢复总预算。
-                    if (title_state == "title-screen" and title_taps < 3
-                            and time.monotonic() >= next_title_tap):
+                    last_title_seen = now
+                    marker = None
+                    if title_state == "title-screen" and not ordinary_title:
                         marker = context.run_recognition(login_start_node or "AutoLiveLoginScreenMarker", image)
+                    can_start = ordinary_title or (title_state == "title-screen" and marker and marker.hit)
+                    if can_start and title_taps < 3 and now >= next_title_tap:
                         if context.tasker.stopping:
                             return True
-                        if marker and marker.hit:
-                            point = login_start_target if login_mode else (640, 635)
-                            context.tasker.controller.post_click(int(point[0]), int(point[1])).wait()
-                            if context.tasker.stopping:
-                                return True
-                            # 离开结算后不再走快速 BACK，给登录动画留出既有等待窗口。
-                            back_only = False
-                            login_recovery_active = False
-                            interval = max(interval, .5)
-                            grace_deadline = time.monotonic() + 12.
-                            if not click_nodes:
-                                click_nodes = ["AutoLiveLoginTap", "AutoLiveLoginNext",
-                                               "AutoLiveCommonClose", *back_only_click_nodes]
-                            login_started = login_seen = True
-                            title_taps += 1
-                            next_title_tap = time.monotonic() + 3.
-                            log_task("演出结算", "恢复", "INFO", "已返回标题页，重新进入游戏")
-                    if not _wait_unless_stopping(context, max(interval, .5)):
+                        point = (login_start_target if isinstance(login_start_target, (list, tuple))
+                                 and len(login_start_target) == 2 else (640, 635))
+                        context.tasker.controller.post_click(int(point[0]), int(point[1])).wait()
+                        if context.tasker.stopping:
+                            return True
+                        back_only = False
+                        login_seen = True
+                        title_taps += 1
+                        next_title_tap = now + 3.
+                        grace_deadline = now + 12.
+                        if not click_nodes:
+                            click_nodes = ["AutoLiveLoginNext", "AutoLiveCommonClose", *back_only_click_nodes]
+                        log_task("游戏启动", "登录", "INFO", f"已核实标题页，点击开始（{title_taps}/3）")
+                    if not _wait_unless_stopping(context, max(interval, .05)):
+                        return True
+                    continue
+                if home_confirmation_pending and (initial_result_recovery or now < home_confirmation_until):
+                    # 一帧主页或关闭动画不算送达；等待仍受当前未知页预算约束。
+                    if not _wait_unless_stopping(context, .05):
+                        return True
+                    continue
+                home_confirmation_pending = False
+                if now - last_title_seen < 3.:
+                    # TAP 字样闪烁时只短暂观察，不能仅凭菜单再次点击。
+                    if not _wait_unless_stopping(context, max(interval, .05)):
                         return True
                     continue
                 if back_only and restart_round == 0:
@@ -598,10 +559,10 @@ class CommonRecover(CustomAction):
                         ).wait()
                         safe_story_clicked = True
                         log_task(
-                            "娓告垙鍚姩",
-                            "涓婚〉鎭㈠",
+                            "游戏启动",
+                            "主页恢复",
                             "INFO",
-                            f"璇嗗埆骞跺鐞嗗畨鍏ㄥ墽鎯呰妭鐐癸細{node}",
+                            f"处理安全剧情节点：{node}",
                         )
                         break
                     if safe_story_clicked:
@@ -614,37 +575,9 @@ class CommonRecover(CustomAction):
                 # bounded app restart must switch to the normal login state
                 # machine instead of continuing to press BACK on the title
                 # screen.
-                if (back_only and restart_round == 0) or login_recovery_active:
+                if back_only and restart_round == 0:
                     if context.tasker.stopping:
                         return True
-                    # 登录/弹窗点击后进入的 ESC 恢复阶段仍可能落在剧情页：
-                    # ESC 会在剧情页与“跳过”确认框之间来回切换。先处理
-                    # 剧情跳过/关闭节点，命中则点击并继续，不进入 ESC 循环。
-                    if login_recovery_active and not back_only:
-                        story_handled = False
-                        for node in story_click_nodes:
-                            result = context.run_recognition(node, image)
-                            if not result or not result.hit or not result.box:
-                                continue
-                            if context.tasker.stopping:
-                                return True
-                            box = result.box
-                            controller.post_click(
-                                box.x + box.w // 2,
-                                box.y + box.h // 2,
-                            ).wait()
-                            story_handled = True
-                            log_task(
-                                "游戏启动",
-                                "主页恢复",
-                                "INFO",
-                                f"处理剧情节点：{node}",
-                            )
-                            break
-                        if story_handled:
-                            if not _wait_unless_stopping(context, interval):
-                                return True
-                            continue
                     accelerate_back = (
                         back_only
                         and restart_round == 0
@@ -656,118 +589,32 @@ class CommonRecover(CustomAction):
                             for value in back_acceleration_click_point
                         )
                         controller.post_click(x, y).wait()
-                    controller.post_click_key(4).wait()
+                        if context.tasker.stopping:
+                            return True
+                    context.tasker.controller.post_click_key(4).wait()
+                    if context.tasker.stopping:
+                        return True
                     if accelerate_back:
-                        controller.post_click(x, y).wait()
+                        context.tasker.controller.post_click(x, y).wait()
+                        if context.tasker.stopping:
+                            return True
                     escape_count += 1
                     if not _wait_unless_stopping(context, interval):
                         return True
                     continue
-                clicked = False
-                if login_mode and not login_started:
-                    login_marker_attempts += 1
-                    result = context.run_recognition(login_start_node, image)
-                    if result and result.hit:
-                        if context.tasker.stopping:
-                            return True
-                        x, y = (int(value) for value in login_start_target)
-                        controller.post_click(x, y).wait()
-                        login_started = True
-                        login_seen = True
-                        clicked = True
-                        if not tap_anywhere_mode:
-                            login_recovery_active = True
-                            deadline = time.monotonic() + timeout
-                            grace_deadline = time.monotonic()
-                        log_task(
-                            "游戏启动",
-                            "登录",
-                            "INFO",
-                            f"识别到登录界面，已点击开始位置 ({x}, {y})",
-                        )
-                    elif (
-                        login_marker_attempts
-                        < login_marker_priority_attempts
-                    ):
-                        # The bottom-right menu marker appears later and is
-                        # more stable than the animated "tap to start" text.
-                        # Give it several fresh frames before allowing the
-                        # generic login click nodes to take over.
-                        if not _wait_unless_stopping(context, interval):
-                            return True
-                        continue
-                pending_login_tap = (
-                    tap_anywhere_mode
-                    and login_started
-                    and not login_tap_attempted
-                )
-                for node in ([] if pending_login_tap else click_nodes):
-                    if clicked:
-                        break
-                    result = context.run_recognition(node, image)
-                    if not result or not result.hit or not result.box:
-                        continue
+                # 登录后的过渡期被动等待；已知下一步/关闭/剧情仍在上方处理。
+                if time.monotonic() >= grace_deadline:
                     if context.tasker.stopping:
                         return True
-                    box = result.box
-                    controller.post_click(
-                        box.x + box.w // 2,
-                        box.y + box.h // 2,
-                    ).wait()
-                    login_started = True
-                    login_seen = True
-                    clicked = True
-                    login_recovery_active = True
-                    deadline = time.monotonic() + timeout
-                    grace_deadline = time.monotonic()
-                    log_task(
-                        "游戏启动",
-                        "登录",
-                        "INFO",
-                        f"处理登录或弹窗节点：{node}",
-                    )
-                    break
-                if (
-                    not clicked
-                    and tap_anywhere_mode
-                    and login_started
-                    and not login_tap_attempted
-                ):
-                    if context.tasker.stopping:
-                        return True
-                    x, y = (int(value) for value in login_tap_target)
-                    controller.post_click(x, y).wait()
-                    login_tap_attempted = True
-                    login_seen = True
-                    clicked = True
-                    login_recovery_active = True
-                    deadline = time.monotonic() + timeout
-                    grace_deadline = time.monotonic()
-                    log_task(
-                        "游戏启动",
-                        "登录",
-                        "INFO",
-                        f"登录模板未命中，执行安全的“点击屏幕任意处” ({x}, {y})",
-                    )
-                if (
-                    not clicked
-                    and (
-                        (login_mode and login_started and not title_taps)
-                        or time.monotonic() >= grace_deadline
-                    )
-                ):
-                    if context.tasker.stopping:
-                        return True
-                    controller.post_click_key(4).wait()
+                    context.tasker.controller.post_click_key(4).wait()
                     escape_count += 1
-                    log_task(
-                        "游戏启动",
-                        "主页恢复",
-                        "INFO",
-                        f"未识别当前游戏页面，发送 ESC 返回（第 {escape_count} 次）",
-                    )
+                    log_task("游戏启动", "主页恢复", "INFO", f"未知页面，发送 BACK（第 {escape_count} 次）")
                 if not _wait_unless_stopping(context, interval):
                     return True
+            if (resource_download_visible and resource_download_deadline is not None
+                    and time.monotonic() >= resource_download_deadline):
+                log_task("游戏启动", "资源下载", "ERROR", "下载等待达到上限，保留当前页面，不重启游戏")
+                return False
             if restart_round < restart_limit:
                 if context.tasker.stopping:
                     return True

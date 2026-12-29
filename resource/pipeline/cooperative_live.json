@@ -256,7 +256,8 @@
       "render_quality": "standard"
     },
     "next": [
-      "CooperativeHomeLive"
+      "CooperativeHomeLive",
+      "CooperativeHomeEntryRecover"
     ],
     "on_error": [
       "CooperativeFailure"
@@ -510,5 +511,46 @@
     "on_error": [
       "CooperativeFailure"
     ]
+  },
+  "CooperativeHomeEntryRecover": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "CommonRecover",
+    "custom_action_param": {
+      "home_node": "CooperativeHomeMarker",
+      "home_ready_node": "RecoveryHomeLiveMarker",
+      "home_stable_ms": 500,
+      "modal_cancel_nodes": [
+        "QuitConfirmCancel"
+      ],
+      "click_nodes": [
+        "AutoLiveLoginNext",
+        "AutoLiveCommonClose",
+        "AutoLiveStorySkipConfirmLarge",
+        "AutoLiveStorySkipConfirm",
+        "AutoLiveStorySkip",
+        "AutoLiveStoryMenu"
+      ],
+      "escape_interval_ms": 1500,
+      "escape_timeout_ms": 60000,
+      "restart_limit": 0,
+      "restart_wait_ms": 5000,
+      "startup_grace_ms": 12000,
+      "package": "com.bilibili.star.bili"
+    },
+    "next": [
+      "CooperativeHomeLive"
+    ],
+    "on_error": [
+      "CooperativeFailure"
+    ],
+    "focus": {
+      "Node.Action.Starting": {
+        "content": "主页演出入口暂未显示，重新确认大厅后继续",
+        "display": [
+          "log"
+        ]
+      }
+    }
   }
 }

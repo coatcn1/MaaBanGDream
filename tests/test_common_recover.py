@@ -113,7 +113,7 @@ class Context:
 
 
 def argv(**params):
-    return SimpleNamespace(custom_action_param=json.dumps(params))
+    return SimpleNamespace(custom_action_param=json.dumps({"home_ready_node": "", "home_stable_ms": 0, **params}))
 
 
 def test_returns_immediately_when_home_is_visible(monkeypatch):
@@ -344,7 +344,7 @@ def test_failure_path_restarts_only_up_to_limit(monkeypatch):
         context,
         argv(
             escape_interval_ms=0,
-            escape_timeout_ms=2,
+            escape_timeout_ms=20,
             restart_wait_ms=0,
             restart_limit=2,
             package="test.package",
@@ -359,7 +359,7 @@ def test_failure_path_restarts_only_up_to_limit(monkeypatch):
 
 def test_startup_grace_waits_without_sending_back(monkeypatch):
     context = Context({"HomeMarker": [False, True]})
-    ticks = iter([0, 0, .001, .002, .003, .004, .005])
+    ticks = iter(value / 1000 for value in range(1000))
     monkeypatch.setattr(common_recover.time, "monotonic", lambda: next(ticks))
     monkeypatch.setattr(common_recover.time, "sleep", lambda _seconds: None)
 
@@ -434,7 +434,7 @@ def test_cold_start_extends_grace_for_slow_title_screen(monkeypatch):
     assert context.tasker.controller.keys == []
 
 
-def test_login_mode_clicks_start_before_using_back(monkeypatch):
+def test_menu_marker_alone_never_starts_login(monkeypatch):
     context = Context({
         "HomeMarker": [False, False, True],
         "LoginScreenMarker": [True, False],
@@ -453,14 +453,14 @@ def test_login_mode_clicks_start_before_using_back(monkeypatch):
             escape_after_login_start=True,
         ),
     )
-    assert context.tasker.controller.clicks == [(640, 635)]
-    assert context.tasker.controller.keys == [4]
+    assert context.tasker.controller.clicks == []
+    assert context.tasker.controller.keys == []
 
 
 def test_resource_download_clicks_once_waits_and_resumes_login(monkeypatch):
     context = Context({
         "HomeMarker": [False, False, False, True],
-        # 第一帧会先做一次“下载确认框在场”的识别，随后同一帧再点击下载。
+        # 重复下载确认只点击一次，下载离场后继续被动等待登录。
         "ResourceDownloadConfirm": [True, True],
         "ResourceDownloadPageMarker": [True, False],
         "LoginScreenMarker": [True],
@@ -479,7 +479,7 @@ def test_resource_download_clicks_once_waits_and_resumes_login(monkeypatch):
             escape_after_login_start=True,
         ),
     )
-    assert context.tasker.controller.clicks == [(25, 40), (640, 635)]
+    assert context.tasker.controller.clicks == [(25, 40)]
     assert context.tasker.controller.keys == []
 
 
@@ -508,13 +508,13 @@ def test_resource_download_progress_page_waits_without_escape(monkeypatch):
     assert context.tasker.controller.keys == []
 
 
-def test_login_menu_marker_gets_multiple_attempts_before_tap_to_start(
+def test_unlocated_login_text_never_substitutes_for_joint_title_evidence(
     monkeypatch,
 ):
     context = Context({
         "HomeMarker": [False, False, False, True],
         "LoginScreenMarker": [False, False, True],
-        "LoginTap": [True, True],
+        "AutoLiveLoginTap": [True, True],
     })
     ticks = iter(value / 1000 for value in range(1000))
     monkeypatch.setattr(common_recover.time, "monotonic", lambda: next(ticks))
@@ -525,22 +525,22 @@ def test_login_menu_marker_gets_multiple_attempts_before_tap_to_start(
         argv(
             escape_interval_ms=0,
             escape_timeout_ms=100,
-            click_nodes=["LoginTap"],
+            click_nodes=["AutoLiveLoginTap"],
             login_start_node="LoginScreenMarker",
             login_start_target=[640, 635],
             login_marker_priority_attempts=3,
             escape_after_login_start=True,
         ),
     )
-    assert context.tasker.controller.clicks == [(640, 635)]
+    assert context.tasker.controller.clicks == []
     assert context.tasker.controller.keys == []
 
 
-def test_login_mode_uses_safe_tap_anywhere_fallback_once(monkeypatch):
+def test_login_never_uses_arbitrary_center_tap(monkeypatch):
     context = Context({
         "HomeMarker": [False, False, True],
         "LoginScreenMarker": [True],
-        "UnrelatedConfirm": [True],
+        "AutoLiveLoginTap": [True],
     })
     ticks = iter(value / 1000 for value in range(1000))
     monkeypatch.setattr(common_recover.time, "monotonic", lambda: next(ticks))
@@ -554,19 +554,18 @@ def test_login_mode_uses_safe_tap_anywhere_fallback_once(monkeypatch):
             login_start_node="LoginScreenMarker",
             login_start_target=[640, 635],
             login_tap_target=[640, 360],
-            click_nodes=["UnrelatedConfirm"],
+            click_nodes=["AutoLiveLoginTap"],
             escape_after_login_start=True,
         ),
     )
-    assert context.tasker.controller.clicks == [(640, 635), (640, 360)]
+    assert context.tasker.controller.clicks == []
     assert context.tasker.controller.keys == []
 
 
-def test_login_start_marker_false_positive_is_clicked_only_once(monkeypatch):
+def test_persistent_menu_false_positive_never_clicks_start(monkeypatch):
     context = Context({
         "HomeMarker": [False, False, True],
-        # The bottom-right menu-shaped marker also occurs on ordinary game
-        # pages. It must not suppress BACK forever when it is a false positive.
+        # 剧情页菜单不是标题证据，不能据此点开始。
         "LoginScreenMarker": [True, True],
     })
     ticks = iter(value / 1000 for value in range(1000))
@@ -583,11 +582,11 @@ def test_login_start_marker_false_positive_is_clicked_only_once(monkeypatch):
             escape_after_login_start=True,
         ),
     )
-    assert context.tasker.controller.clicks == [(640, 635)]
-    assert context.tasker.controller.keys == [4]
+    assert context.tasker.controller.clicks == []
+    assert context.tasker.controller.keys == []
 
 
-def test_login_click_starts_a_fresh_full_escape_window(monkeypatch):
+def test_login_retry_never_extends_unknown_page_budget(monkeypatch):
     context = Context({
         "HomeMarker": [False] * 100 + [True],
         "LoginScreenMarker": [False] * 50 + [True],
@@ -601,7 +600,7 @@ def test_login_click_starts_a_fresh_full_escape_window(monkeypatch):
 
     monkeypatch.setattr(common_recover, "_wait_unless_stopping", advance)
 
-    assert common_recover.CommonRecover().run(
+    assert not common_recover.CommonRecover().run(
         context,
         argv(
             escape_interval_ms=1000,
@@ -613,9 +612,9 @@ def test_login_click_starts_a_fresh_full_escape_window(monkeypatch):
             escape_after_login_start=True,
         ),
     )
-    assert context.tasker.controller.clicks == [(640, 635)]
+    assert context.tasker.controller.clicks == []
     assert context.tasker.controller.keys
-    assert now[0] > 60
+    assert now[0] == 60
 
 
 def test_back_only_recovery_never_clicks_recognized_nodes(monkeypatch):
@@ -688,7 +687,7 @@ def test_back_only_recovery_clicks_only_explicit_safe_story_nodes(monkeypatch):
 
 def test_back_only_recovery_uses_login_state_machine_after_restart(monkeypatch):
     context = Context({
-        "HomeMarker": [False, False, False, False, True],
+        "HomeMarker": [False, False, False, True],
         "LoginScreenMarker": [True],
     })
     now = [0.0]
@@ -717,4 +716,4 @@ def test_back_only_recovery_uses_login_state_machine_after_restart(monkeypatch):
     assert context.tasker.controller.keys == [4, 4]
     assert context.tasker.controller.stops == ["com.bilibili.star.bili"]
     assert context.tasker.controller.starts == ["com.bilibili.star.bili"]
-    assert context.tasker.controller.clicks == [(640, 635), (640, 360)]
+    assert context.tasker.controller.clicks == []
