@@ -25,6 +25,8 @@ Windows 10/11 x64 完整运行包包含定制 MFAAvalonia、MaaFramework、Pytho
 | `runtime` | 便携 Python 环境 |
 | `resource/charts` | 本地谱面、封面和同步索引 |
 
+升级时会保留实例配置。迁移旧版 `mfa_*.json` 成功后，原文件在同目录保留为 `.bak` 备份。旧文件被占用时先关闭占用程序，再重新启动。
+
 ## 更新与维护
 
 **程序更新：** 在 MFA 的 GitHub 更新入口检查正式 Release；已有便携 Python 时优先使用 runtime-free 包，缺失则回退完整包。

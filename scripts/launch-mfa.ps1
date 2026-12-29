@@ -259,7 +259,7 @@ if (-not $DisableRecoveryGuard) { $agentArgs += '--recovery-guard' }
 if (-not $DisableFeedbackPriority) { $agentArgs += '--feedback-priority' }
 if (-not $DisableContinuousFast) { $agentArgs += '--continuous-fast-feedback' }
 if (-not $DisableVisualObservation) {
-    # 仅开发版显式启用联合判定。禁用优先，回退不改 Profile 或普通三票逻辑。
+    # 与便携版默认启用相同的联合判定，开发启动器可单独禁用以便对照。
     if ($VisualObserveOnly) {
         $agentArgs += '--visual-observe-only'
     }

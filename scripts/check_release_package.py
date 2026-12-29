@@ -152,6 +152,21 @@ def validate_release_archives(package_root: Path) -> list[str]:
     return errors
 
 
+def validate_agent_arguments(interface: dict) -> list[str]:
+    # 同时检查原始入口和用于每次启动的模板，任一遗漏都会改变正式版的演出行为。
+    required = {
+        "--adaptive-random-great", "--early-feedback", "--recovery-guard",
+        "--feedback-priority", "--continuous-fast-feedback",
+        "--visual-joint-feedback", "--visual-severe-recovery",
+    }
+    args = interface.get("agent", {}).get("child_args", [])
+    if not isinstance(args, list) or not args or args[0] != "./agent/server.py":
+        return ["invalid portable agent entry point"]
+    if len(args) != len(required) + 1 or set(args[1:]) != required:
+        return ["portable agent arguments do not match the released Native defaults"]
+    return []
+
+
 def validate(package_root: Path) -> list[str]:
     errors: list[str] = []
     errors.extend(validate_clock_directory(package_root))
@@ -169,6 +184,12 @@ def validate(package_root: Path) -> list[str]:
             errors.append("unconfigured interface must use portable child_exec=python")
         if interface["resource"][0]["path"] != ["./resource"]:
             errors.append("unconfigured interface must use ./resource")
+
+    for name in ("interface.json", "interface.template.json"):
+        path = package_root / name
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            errors.extend(f"{name}: {error}" for error in validate_agent_arguments(data))
 
     release_note_path = package_root / "resource/Release.md"
     if release_note_path.is_file():

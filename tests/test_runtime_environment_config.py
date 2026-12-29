@@ -30,11 +30,12 @@ def test_source_interface_defers_machine_specific_python_path_to_launcher():
     assert interface["agent"]["child_exec"] == "python"
 
 
-def test_only_developer_launcher_enables_visual_joint_feedback_by_default():
+def test_release_and_development_enable_visual_feedback_with_developer_overrides():
     from agent.realtime.runtime_flags import VISUAL_JOINT_ARG, VISUAL_OBSERVE_ONLY_ARG, VISUAL_SEVERE_ARG
 
     interface = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
-    assert not {VISUAL_JOINT_ARG, VISUAL_OBSERVE_ONLY_ARG, VISUAL_SEVERE_ARG}.intersection(interface["agent"]["child_args"])
+    assert {VISUAL_JOINT_ARG, VISUAL_SEVERE_ARG} <= set(interface["agent"]["child_args"])
+    assert VISUAL_OBSERVE_ONLY_ARG not in interface["agent"]["child_args"]
     launcher = (ROOT / "scripts/launch-mfa.ps1").read_text(encoding="utf-8-sig")
     assert "[switch]$DisableVisualObservation" in launcher
     block = launcher.split("if (-not $DisableVisualObservation) {", 1)[1].split("\n}", 1)[0]
