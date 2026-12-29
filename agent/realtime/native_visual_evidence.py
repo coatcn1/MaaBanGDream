@@ -34,7 +34,15 @@ class VisualEvidence:
     def supports(self, *, run_id, direction, now, first_vote_s):
         return self._supports_window(run_id, direction, now, first_vote_s, 20.)
 
-    def _supports_window(self, run_id, direction, now, first_vote_s, spread_ms):
+    def supports_dense_finish(self, *, run_id, now, first_vote_s, second_vote_s):
+        """视觉只补强两键组的第三票资格，不替代判定票或产生相位请求。"""
+        if (not _finite(second_vote_s) or not _finite(first_vote_s) or not _finite(now)
+                or not self._supports_window(run_id, 'fast', now, first_vote_s, 25., dense_finish=True)):
+            return False
+        return (first_vote_s < second_vote_s <= self.end_s
+            and now - first_vote_s <= 10. and now - second_vote_s <= 4.)
+
+    def _supports_window(self, run_id, direction, now, first_vote_s, spread_ms, *, dense_finish=False):
         if (not isinstance(self.run_id, str) or not self.run_id or self.run_id != run_id
                 or type(self.epoch) is not int or self.epoch < 0
                 or direction not in ('fast', 'slow') or not _finite(now) or not _finite(first_vote_s)):
@@ -58,6 +66,14 @@ class VisualEvidence:
         if max(self.lags_ms) - min(self.lags_ms) > spread_ms or sign * self.lag_ms < 20:
             return False
         low, high = self.bounds_ms
+        if dense_finish:
+            if self.intervals_ms[-1][0] <= 0:
+                return False
+            # 原强证据照常通过；只有此补票入口接受仍在稳定增大的跨零早期窗口。
+            return ((low > 0 and max(self.lags_ms) - min(self.lags_ms) <= 20.)
+                or (self.times_s[0] > first_vote_s
+                    and self.lags_ms[0] <= self.lags_ms[1] <= self.lags_ms[2]
+                    and self.lags_ms[-1] >= 30.))
         return low > 0 if sign > 0 else high < 0
 
     def supports_followup(self, *, run_id, direction, now, first_vote_s, second_vote_s,

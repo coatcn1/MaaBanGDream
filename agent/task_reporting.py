@@ -18,9 +18,11 @@ class _TaskState:
     total: int
     current: int = 0
     completed: int = 0
+    task_opening_state: object | None = None
 
 
 _states: dict[int, _TaskState] = {}
+_current_task_state: _TaskState | None = None
 _latest_failure_reason = ""
 
 
@@ -52,6 +54,7 @@ def _state(
     argv: CustomAction.RunArg,
     params: dict[str, Any],
 ) -> tuple[int, _TaskState]:
+    global _current_task_state
     task_id = _task_id(context, argv)
     detail = getattr(argv, "task_detail", None)
     entry = str(getattr(detail, "entry", "Task"))
@@ -60,10 +63,19 @@ def _state(
     label = str(params.get("label", task_name))
     current = _states.get(task_id)
     if current is None:
+        # 单人 Pipeline 没有 Python 外层 Flow；只让当前任务的进度实例持有候选。
+        for previous in _states.values():
+            if previous.task_opening_state is not None:
+                previous.task_opening_state.reset("new-task")
+                previous.task_opening_state = None
         current = _TaskState(task_name=task_name, label=label, total=total)
         _states[task_id] = current
+        _current_task_state = current
     else:
         if "task_name" in params:
+            if task_name != current.task_name and current.task_opening_state is not None:
+                current.task_opening_state.reset("task-name-changed")
+                current.task_opening_state = None
             current.task_name = task_name
         if "label" in params:
             current.label = label
@@ -184,6 +196,36 @@ def active_task_ids() -> set[int]:
     return set(_states)
 
 
+def current_task_opening_state(argv):
+    """只取正式 Pipeline 已建立的任务实例，不使用 _task_id 的兼容回退。"""
+    value = getattr(getattr(argv, "task_detail", None), "task_id", None)
+    if isinstance(value, bool) or not str(value).isdigit() or int(value) <= 0:
+        return None
+    state = _states.get(int(value))
+    if state is None or state is not _current_task_state or state.task_name not in ("RealtimeLive", "ChallengeLive"):
+        return None
+    if state.task_opening_state is None:
+        try:
+            from .realtime.task_opening_offset import TaskOpeningOffsetState
+        except ImportError:  # AgentServer 按顶层包导入时使用同一份实现。
+            from realtime.task_opening_offset import TaskOpeningOffsetState
+        state.task_opening_state = TaskOpeningOffsetState()
+    return state.task_opening_state
+
+
+def clear_task_opening_state(argv, reason):
+    global _current_task_state
+    value = getattr(getattr(argv, "task_detail", None), "task_id", None)
+    if isinstance(value, bool) or not str(value).isdigit() or int(value) <= 0:
+        return
+    state = _states.get(int(value))
+    if state is _current_task_state:
+        _current_task_state = None
+    if state is not None and state.task_opening_state is not None:
+        state.task_opening_state.reset(reason)
+        state.task_opening_state = None
+
+
 @AgentServer.custom_recognition("TaskRoundAvailable")
 class TaskRoundAvailable(CustomRecognition):
     """以实际入口命中数限制有限任务；无限任务不使用 max_hit。"""
@@ -209,6 +251,7 @@ class TaskProgress(CustomAction):
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         if context.tasker.stopping:
+            clear_task_opening_state(argv, "stopped")
             return True
         try:
             params = _params(argv.custom_action_param)
@@ -306,6 +349,7 @@ class TaskOutcome(CustomAction):
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         try:
+            clear_task_opening_state(argv, "task-ended")
             params = _params(argv.custom_action_param)
             task_id, state = _state(context, argv, params)
             status = str(params.get("status", "success")).lower()

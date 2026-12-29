@@ -55,6 +55,7 @@ from .room_song_entry import (RoomEntryEvidence, RoomEntryTransient, guarded_son
                               select_song_and_wait, rematch_backoff, wait_for_preplay_recovery_page,
                               check_preplay_connection_failed, retry_connection_failed)
 from .profile_play_action import RealtimeProfilePlay
+from .task_opening_offset import TaskOpeningOffsetState
 from .profile_store import (
     EnvironmentSignature,
     RealtimeProfileStore,
@@ -417,6 +418,7 @@ class CooperativeLiveFlow:
         self.stamina_argv = stamina_argv
         self.settings = dict(settings)
         self.task_id = task_id
+        self.task_opening_state = TaskOpeningOffsetState()
         self.friend_machine: CooperativeFriendFlow | None = None
         # 本次进程候选只在任务入口读取，避免导航中途改变重试语义。
         self.room_recovery_trial = os.environ.get(ROOM_RECOVERY_TRIAL_ENV) == "1"
@@ -449,7 +451,10 @@ class CooperativeLiveFlow:
             raise RuntimeError(f"协力模板损坏：{', '.join(missing)}")
 
     def stopped(self) -> bool:
-        return bool(self.context.tasker.stopping)
+        stopping = bool(self.context.tasker.stopping)
+        if stopping and getattr(self, "task_opening_state", None) is not None:
+            self.task_opening_state.reset("stopped")
+        return stopping
 
     @property
     def controller(self):
@@ -1841,7 +1846,9 @@ class CooperativeLiveFlow:
                 str(self.settings.get("difficulty", "Expert")),
             ),
         )
-        success = RealtimeProfilePlay().run_for_flow(
+        play = RealtimeProfilePlay()
+        play.task_opening_state = getattr(self, "task_opening_state", None)
+        success = play.run_for_flow(
             self.context, self.action_argv(params)
         )
         if self.stopped():
@@ -2238,6 +2245,8 @@ class CooperativeLiveFlow:
 
     def recover_after_play_failure(self, reason: str, *, restart_limit: int = 2) -> None:
         """完整清理失败单局并从主页重新进入协力，禁止在旧会话中续跑。"""
+        if getattr(self, "task_opening_state", None) is not None:
+            self.task_opening_state.reset("play-recovery")
         if self.stopped():
             raise InterruptedError("用户已停止任务")
         discard_prearmed_backend("cooperative-play-retry")

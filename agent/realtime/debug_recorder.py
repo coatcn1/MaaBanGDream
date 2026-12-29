@@ -412,18 +412,21 @@ class RealtimeDebugRecorder:
         if self._closed or self._error is not None:
             self._dropped_native_feedback_frames += 1
             return
+        sniff = frame_metadata.get('feedback_sniff')
+        rapid = isinstance(sniff, dict) and sniff.get('rapid_roi') is True
         if self._native_feedback_window != window_start_s:
             self._native_feedback_window = window_start_s
             self._native_feedback_window_index += 1
             self._native_feedback_count = 0
         # 常开观测只留候选/反向/混色 ROI；每窗和整局均有上限，不全程存图。
-        if self._native_feedback_count >= 20 or self._native_feedback_total >= 256:
+        if self._native_feedback_count >= 20 or self._native_feedback_total >= (48 if rapid else 256):
             self._dropped_native_feedback_frames += 1
             return
         index = self._native_feedback_count
         self._native_feedback_count += 1
         self._native_feedback_total += 1
-        x1, y1, x2, y2 = TimingFeedbackDetector.ROI
+        # 只裁现有画面。快速判断保留完整等级和方向条，额外给掉血回溯留出 16 帧。
+        x1, y1, x2, y2 = (515, 475, 765, 562) if rapid else TimingFeedbackDetector.ROI
         if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3):
             self._dropped_native_feedback_frames += 1
             return

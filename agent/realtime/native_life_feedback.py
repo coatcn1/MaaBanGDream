@@ -1,7 +1,7 @@
 """已执行普通 TAP 组后的连续方向观测；每一步等待真实效果后重新取证。"""
 
 from collections import Counter, deque
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import math
 
 import numpy as np
@@ -11,6 +11,8 @@ from .native_clocked_feedback import ClockedFeedbackEvidence
 from .native_visual_refresh import NativeVisualRefreshEvidence
 from .native_feedback_ticket import DEFAULT_FEEDBACK_INITIAL_STEP_MS, calibration_step_ms, validate_feedback_initial_step
 from .native_visual_evidence import VisualEvidence
+from .native_rapid_feedback import RapidFeedback, WINDOW_S
+from .native_judgement_grade import prepare_rapid_grade, rapid_judgement_grade
 from .runtime_flags import recovery_guard_enabled, early_feedback_enabled, visual_joint_enabled, visual_severe_enabled
 
 
@@ -54,6 +56,15 @@ class NativeLifeFeedback:
         self._feedback_priority = self._continuous_fast and bool(getattr(backend, "_feedback_priority", False))
         self._early_feedback = self._feedback_priority and early_feedback_enabled()
         self._followup_enabled = self._continuous_fast and recovery_guard_enabled()
+        self._rapid = (RapidFeedback() if self._early_feedback and self._followup_enabled
+            and getattr(getattr(backend, '_feedback_tickets', None), 'rapid_enabled', False) else None)
+        self._rapid_grade = None
+        if self._rapid is not None:
+            try:
+                prepare_rapid_grade()
+                self.VOTE_WINDOW_SECONDS = WINDOW_S
+            except Exception:
+                self._rapid = None
         self._followup_votes = deque(maxlen=2)
         self._followup_window = self._followup_base = None
         self._fast_origin = None
@@ -173,6 +184,8 @@ class NativeLifeFeedback:
         self._fast_refreshes.clear()
 
     def _clear_trend(self, reason, *, revoke=True):
+        if self._rapid is not None:
+            self._rapid.clear()
         self._followup_votes.clear()
         self._forget_fast_origin()
         self.set_visual_evidence(None, _revoke_joint=False)
@@ -189,6 +202,8 @@ class NativeLifeFeedback:
                 revoke_request(reason)
 
     def _expire_votes(self, now):
+        if self._rapid is not None:
+            self._rapid.expire(now)
         expired = 0
         while self.votes and now - self.votes[0][2] > self.VOTE_WINDOW_SECONDS:
             if self._initial_grace_holds(now):
@@ -212,6 +227,8 @@ class NativeLifeFeedback:
             and times[-1] - times[0] >= 2. and cutoff - times[-1] <= 3.)
 
     def _initial_grace_holds(self, now):
+        if self._rapid is not None:
+            return False
         if self._fast_origin and not self._single_tap_first_effect and self.votes[0][1] == self._fast_origin[0]:
             if len(self.votes) == 1:
                 return self._fast_first_supported(now)
@@ -358,6 +375,15 @@ class NativeLifeFeedback:
             return None
         state = self._state()
         self._drain_deferred_simple(state, now)
+        if self._rapid is not None and self._rapid.pending is not None:
+            try:
+                evidence = self._rapid.drain(state, self._phase_status, self._effect_status,
+                    self._minimum_target_actual_s, now)
+                if evidence is not None:
+                    self._submit_rapid(evidence, now)
+            except Exception as exc:
+                self._rapid = None
+                self._event(dict(event='rapid-disabled', reason=type(exc).__name__, timestamp=now))
         if self._target is not None:
             if (self._simple and self._target_prefetched and self._single_tap_failed_prefetch
                     and self._single_tap_request_s is not None and now - self._single_tap_request_s > .080):
@@ -463,6 +489,7 @@ class NativeLifeFeedback:
         return None
 
     def fresh(self, metadata, now):
+        self._rapid_grade = None
         if self._visual_refresh is not None:
             # 复用图也推进post兴趣预算，不能在没有新帧时立即重试形成忙循环。
             self._visual_refresh_capture_due = now + self.SAMPLE_INTERVAL_SECONDS
@@ -553,13 +580,22 @@ class NativeLifeFeedback:
                       effect_first_adjusted_due_s=self._effect_status.first_adjusted_due_s if self._effect_status else None,
                       effect_chunk=self._effect_status.first_affected_chunk_sequence if self._effect_status else None,
                       effect_token=self._effect_status.first_affected_action_token if self._effect_status else None)
+        if self._rapid_grade is not None:
+            record['rapid_grade'] = self._rapid_grade
+        if self._rapid is not None and not record.get('reused', True):
+            # 保留独立显示及中间的清空帧。普通单键空白复查不再耗尽后半曲的截图预算。
+            self.roi_worthy = (self._rapid.diagnostic_frame == record.get('frame_sequence')
+                or decision in ('eligible-single-tap', 'requested', 'rapid-requested', 'rapid-rejected'))
+            if self.roi_worthy:
+                record['rapid_roi'] = True
         if len(self.sniff_records) == self.SNIFF_CAPACITY:
             self.sniff_dropped += 1
         self.sniff_records.append(record)
         self.last_sniff = record
 
     def sniff_report(self):
-        return dict(counted_direction_votes=list(self._counted_vote_records),
+        return dict(rapid=self._rapid.report() if self._rapid is not None else None,
+            counted_direction_votes=list(self._counted_vote_records),
             counted_direction_votes_capacity=64, ordinary_single_tap=dict(enabled=self._simple, burst=self._single_tap_burst,
             sampling_policy='independent-token' if self._simple else 'ticket',
             maximum_posts_per_target=2 if self._simple else None,
@@ -569,7 +605,7 @@ class NativeLifeFeedback:
             continuous_fast=self._continuous_fast, dense_successor_proof=self._feedback_priority,
             early_feedback=self._early_feedback, followup_enabled=self._followup_enabled,
             first_effect=self._single_tap_first_effect, initial_step_ms=self._initial_step_ms,
-            initial_vote_grace_seconds=self.INITIAL_VOTE_GRACE_SECONDS,
+            initial_vote_grace_seconds=None if self._rapid is not None else self.INITIAL_VOTE_GRACE_SECONDS,
             initial_second_vote_max_age_seconds=self.INITIAL_SECOND_VOTE_MAX_AGE_SECONDS,
             dense_fallback=dict(maximum_group_size=3,
                 maximum_interval_seconds=self.DENSE_GROUP_MAX_INTERVAL_SECONDS,
@@ -662,6 +698,17 @@ class NativeLifeFeedback:
         self._calibration_frame_grade = None
         self._ordinary_frame_grade = None
         state, target = self._state(), self._target
+        if self._rapid is not None:
+            try:
+                decision = self._observe_rapid(image, state, now, kind, signals, slow, fast)
+            except Exception as exc:
+                # 附加路径失效时保留原单键采样和相位回执处理，不影响输入。
+                self._rapid = None
+                self._event(dict(event='rapid-disabled', reason=type(exc).__name__, timestamp=now))
+                decision = None
+            if decision is not None:
+                self._sniff(now, kind, slow, fast, decision, target_at_entry)
+                return
         if (self._continuous_fast and target is None and kind is TimingFeedback.FAST
                 and self._simple_direction_new and state is not None and state.ticket is not None
                 and state.ticket.passive_fast_pair and self._pair_can_complete(state, now)):
@@ -682,6 +729,69 @@ class NativeLifeFeedback:
             self._try_followup_phase(now, signals)
         if self._visual_evidence is not None and self.votes and visual_severe_enabled():
             self._try_severe_recovery(now, signals)
+
+    def _observe_rapid(self, image, state, now, kind, signals, slow, fast):
+        status = self._phase_status
+        if (state is None or status is None or self._guard_active or self._phase_effect_unresolved
+                or self._pending_observed_s is not None or self._terminal_phase_reason is not None
+                or status.state in {'requested', 'waiting-touch-boundary', 'waiting-gap', 'waiting-execution-receipts'}
+                or len(signals) > 1 or getattr(self.backend, '_random_great_feedback_disabled_reason', None)
+                or getattr(self.backend, '_random_great_judgement_suppressed', False)):
+            self._rapid.clear()
+            return None
+        if kind is not None and len(signals) == 1:
+            self._rapid_grade = rapid_judgement_grade(image, kind, allow_direction_only=True)
+            current = getattr(state, 'rapid_commit', None)
+            if current is not None and current.start_s > self._frame_upper_s:
+                # 只改变本帧的归属，不回退执行流，也不给同一幅方向字样添加新票。
+                previous = self.backend._feedback_tickets.rapid_at_capture(state, self._frame_upper_s)
+                if previous is not None:
+                    state = replace(state, rapid_commit=previous)
+                    self._rapid.summary['capture_before_new_input'] += 1
+        evidence = self._rapid.observe(state=state, status=status, effect=self._effect_status,
+            direction=kind.value if kind else None, grade=self._rapid_grade,
+            blank=max(slow, fast) <= self.SIMPLE_DIRECTION_CLEAR_PIXELS, frame=self.last_sequence,
+            request_s=self.frame_evidence['request_s'], upper_s=self._frame_upper_s, now=now,
+            input_fence_s=self._minimum_target_actual_s)
+        return self._submit_rapid(evidence, now) if evidence is not None else None
+
+    def _submit_rapid(self, evidence, now):
+        kind = TimingFeedback(evidence.direction)
+        if (self._blocked_direction == kind or now - self._last_submit_s < .3
+                or self._pending_observed_s is not None or self._phase_status is None
+                or self._guard_active or self._phase_effect_unresolved or not self.scene_valid
+                or self._terminal_phase_reason is not None or self._phase_status.state in {
+                    'requested', 'waiting-touch-boundary', 'waiting-gap', 'waiting-execution-receipts'}):
+            return None
+        # 两路只竞争同一槽位。清空可能重叠的单键票、延迟确认和视觉趋势，禁止拼出第二次补偿。
+        self._clear_trend('rapid-phase-attempted', revoke=False)
+        self._consume_target()
+        self._last_submit_s = now
+        step = evidence.step_ms(self._effect_status, self._initial_step_ms,
+            getattr(self.backend, '_task_opening_shift_ms', 0))
+        delta = step if kind is TimingFeedback.FAST else -step
+        self.summary['requests'] += 1
+        self.summary['rapid_requests'] += 1
+        accepted = self.backend.request_future_phase(delta, now, rapid_evidence=evidence)
+        self.summary['accepted_requests' if accepted else 'rejected_requests'] += 1
+        self.summary['rapid_accepted_requests' if accepted else 'rapid_rejected_requests'] += 1
+        row = dict(event='rapid-phase-request', timestamp=now, direction=kind.value, delta_ms=delta,
+            opening=evidence.opening,
+            accelerated=self._effect_status is not None and step > 30,
+            started_s=evidence.started_s, decision_ms=(now - evidence.started_s) * 1000,
+            frames=tuple(d.frame for d in evidence.displays), grades=tuple(d.grade for d in evidence.displays),
+            action_tokens=tuple(d.commit.token for d in evidence.displays), accepted=accepted,
+            reason=None if accepted else getattr(self.backend, '_phase_request_rejection_reason', None))
+        self._rapid.decisions.append(row)
+        self._event(row)
+        if accepted:
+            self._pending_observed_s, self._pending_sequence = now, None
+            self.refresh_phase_status(now)
+            if getattr(self.backend, '_random_restore_rows', ()):
+                self.backend.stop_random_great_on_vote(evidence.displays[-1].commit.token, kind.value, now)
+        else:
+            self._reset_observation_epoch(now, 'rapid-request-not-accepted')
+        return 'rapid-requested' if accepted else 'rapid-rejected'
 
     def _fast_supplement_allowed(self, target):
         return (self._continuous_fast and not self._guard_active and self._terminal_phase_reason is None
@@ -824,6 +934,11 @@ class NativeLifeFeedback:
             return self._ignore("neutral-target")
         self._blank_baseline = None
         if self._simple:
+            if self._rapid_grade in ('GOOD', 'BAD'):
+                self._ordinary_frame_grade = self._rapid_grade
+                self._reset_dense_group('rapid-grade')
+                self._consume_target()
+                return 'rapid-grade-observed'
             grade = self._grade_extractor.scores(self._simple_frame).get('category')
             self._ordinary_frame_grade = grade
             if self._calibration_feedback:
@@ -1004,21 +1119,59 @@ class NativeLifeFeedback:
         fence = (self._dense_counted_upper if math.isfinite(self._dense_counted_upper)
             else self._dense_warmup_upper) + self.DENSE_VOTE_SEPARATION_SECONDS
         spread = max(row['maximum'] for row in self._dense_group) - min(row['minimum'] for row in self._dense_group)
-        if len(self._dense_group) < 3 or lower <= fence or request <= fence or spread < self.DENSE_MIN_PIXEL_SPREAD:
+        if lower <= fence or request <= fence or spread < self.DENSE_MIN_PIXEL_SPREAD:
+            return False
+        visual_finish = len(self._dense_group) == 2 and self._dense_visual_finish_ready(kind, target, now, fence)
+        if len(self._dense_group) < 3 and not visual_finish:
             return False
         self.summary['ordinary_dense_groups_qualified'] += 1
+        visual = {}
+        if visual_finish:
+            self.summary['ordinary_dense_visual_finish_groups'] += 1
+            evidence = self._visual_evidence
+            visual = dict(visual_finish=True, visual_end_s=evidence.end_s,
+                visual_frame_sequences=evidence.frame_sequences, visual_bounds_ms=evidence.bounds_ms)
         self._event(dict(event='ordinary-dense-direction-qualified', timestamp=now,
             action_tokens=tuple(row['token'] for row in self._dense_group),
             direction=kind.value, grade='GREAT', pixel_spread=spread,
             last_counted_upper_s=self._dense_counted_upper if math.isfinite(self._dense_counted_upper) else None,
             warmup_upper_s=self._dense_warmup_upper,
-            final_input_lower_s=lower, **self.frame_evidence))
+            final_input_lower_s=lower, **visual, **self.frame_evidence))
         group = dict(action_tokens=tuple(row['token'] for row in self._dense_group),
-            input_span_seconds=lower - self._dense_group[0]['lower'], pixel_spread=spread)
+            input_span_seconds=lower - self._dense_group[0]['lower'], pixel_spread=spread, **visual)
         self._reset_dense_group('qualified')
         self._dense_qualified_token = target.action_token
         self._dense_qualified_group = group
         return True
+
+    def _dense_visual_finish_ready(self, kind, target, now, fence):
+        if (kind is not TimingFeedback.FAST or not self._early_feedback or not recovery_guard_enabled()
+                or self._joint_attempted or self._effect_status is not None or len(self.votes) != 2
+                or not self._visual_ready(kind, now)
+                or any(row['lower'] <= fence for row in self._dense_group)):
+            return False
+        first, second = self.votes
+        records = (self._counted_vote_records[-2], self._counted_vote_records[-1]) if len(self._counted_vote_records) >= 2 else ()
+        if (first[0] is not kind or second[0] is not kind
+                or type(first[1]) is not int or type(second[1]) is not int
+                or not 0 < first[1] < second[1] < self._dense_group[0]['token']
+                or not 0 <= now - first[2] <= self.VOTE_WINDOW_SECONDS
+                or not first[2] < second[2] <= now
+                or now - second[2] > self.INITIAL_SECOND_VOTE_MAX_AGE_SECONDS
+                or len(records) != 2):
+            return False
+        # 旧票和两枚实发键必须属于同一输入时钟；换时钟后不能借旧方向拼票。
+        if any(record['action_token'] != vote[1] or record['observed_s'] != vote[2]
+                or record['direction'] != kind.value or record['source'] == 'passive-fast-pair'
+                or record.get('input_clock_context') != target.input_clock_context
+                for record, vote in zip(records, self.votes)):
+            return False
+        try:
+            return self._visual_evidence.supports_dense_finish(run_id=self._expected_run_id,
+                now=now, first_vote_s=first[2], second_vote_s=second[2])
+        except Exception:
+            self.set_visual_evidence(None)
+            return False
 
     def _can_defer_simple(self, state, upper):
         return (self._simple and not self._calibration_feedback and self._target is not None
@@ -1172,6 +1325,7 @@ class NativeLifeFeedback:
                 source='passive-fast-pair' if pair else
                     'dense' if dense else 'deferred' if observed_s is not None else 'ordinary',
                 direction=kind.value, observed_s=observation_s, confirmed_s=now,
+                input_clock_context=getattr(target, 'input_clock_context', None),
                 frame_sequence=self.frame_evidence.get('frame_sequence'), capture_upper_s=self._frame_upper_s,
                 **(self._dense_qualified_group if dense else
                    dict(action_tokens=target.action_tokens) if pair else {})))
@@ -1181,6 +1335,14 @@ class NativeLifeFeedback:
             self._reset_dense_group('vote-counted')
         self.votes.append((kind, ('visual-refresh', refresh_id) if refresh_id is not None else target.action_token, observation_s))
         self.roi_worthy = True
+        if (self._rapid is not None and len(self.votes) == 2 and self._effect_status is None
+                and status.request_sequence == 0 and kind is TimingFeedback.FAST):
+            opening = self._rapid.opening_pair(self.backend._feedback_tickets, self._counted_vote_records,
+                                               now, self._minimum_target_actual_s)
+            if opening is not None:
+                result = self._submit_rapid(opening, now)
+                if result is not None:
+                    return result
         if len(self.votes) == 2 and self._try_joint_phase(kind, now):
             return 'joint-phase-attempted'
         if len(self.votes) < 3:
@@ -1428,6 +1590,9 @@ class NativeLifeFeedback:
         if self._calibration_feedback:
             return calibration_step_ms(self._initial_step_ms, self._effect_status, kind is TimingFeedback.FAST)
         if self._simple:
+            shift = getattr(self.backend, '_task_opening_shift_ms', 0)
+            if shift and self._effect_status is None and kind is not None:
+                return 30. if (kind is TimingFeedback.FAST) == (shift > 0) else abs(shift)
             return 30. if self._single_tap_first_effect else float(self._initial_step_ms)
         return 15.
 

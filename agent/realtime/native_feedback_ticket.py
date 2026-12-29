@@ -319,6 +319,20 @@ class FeedbackObservationTicket:
 
 
 @dataclass(frozen=True, slots=True)
+class RapidCommit:
+    """同一实际提交中的判定动作只提供一个时间边界，双押不能算两次。"""
+    sequence: int
+    token: int
+    chunk: int
+    planned_s: float
+    start_s: float
+    received_s: float
+    context: tuple
+    generation: int
+    ordinary: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class FeedbackObservationState:
     ticket: FeedbackObservationTicket | None = None
     judgement_sequence: int = 0
@@ -328,16 +342,22 @@ class FeedbackObservationState:
     judgement_history: tuple = ()
     input_start_history: tuple = ()
     input_clock_context: tuple | None = None
+    rapid_commit: RapidCommit | None = None
 
 
 class FeedbackTicketStream:
     STRIDE = 1
     CAPACITY = 256
 
-    def __init__(self, run_id, *, random_great_feedback_guard_enabled=False, fast_pairs=()):
+    def __init__(self, run_id, *, random_great_feedback_guard_enabled=False, fast_pairs=(), rapid_enabled=False):
         if type(random_great_feedback_guard_enabled) is not bool:
             raise ValueError("random_great_feedback_guard_enabled 必须是布尔值")
         self.run_id = run_id
+        self.rapid_enabled = rapid_enabled
+        self.rapid_start_s = None
+        self._rapid_commit = None
+        self._rapid_generation = 0
+        self._rapid_recent = [None] * 128 if rapid_enabled else ()
         self._random_great_guard_enabled = random_great_feedback_guard_enabled
         self._fast_pairs = frozenset(fast_pairs)
         self._last_intentional_device_us = None
@@ -375,7 +395,55 @@ class FeedbackTicketStream:
                          horizon if horizon is not None else float("inf")) - margin
         self._snapshot = FeedbackObservationState(ticket, sequence, actual, uncertainty,
             next_lower if math.isfinite(next_lower) else None, tuple(self._judgement_history),
-            tuple(self._input_start_history), self._input_clock_context)
+            tuple(self._input_start_history), self._input_clock_context, self._rapid_commit)
+
+    def rapid_issued(self, commit):
+        # 比较原对象，禁止重建一个相同编号的旧时钟或随机键回执。
+        return (self.rapid_enabled and isinstance(commit, RapidCommit)
+                and self._rapid_commit is not None and commit.generation == self._rapid_generation
+                and self._rapid_recent[commit.sequence % len(self._rapid_recent)] is commit)
+
+    def rapid_at_capture(self, state, upper_s):
+        """截图完成到读图之间可能已有新输入。仅沿同代连续事务回溯，不按回执到达顺序猜测。"""
+        current = state.rapid_commit
+        if not self.rapid_issued(current) or current.context != state.input_clock_context:
+            return None
+        cursor = state.judgement_sequence
+        for first, last, lower, context in reversed(state.input_start_history):
+            if (last != cursor or context != current.context or lower is None
+                    or not math.isfinite(lower) or not 0 < first <= last):
+                return None
+            prior = self._rapid_recent[last % len(self._rapid_recent)]
+            if (not self.rapid_issued(prior) or prior.sequence != last
+                    or prior.start_s != lower or prior.context != context):
+                return None
+            if lower <= upper_s:
+                return prior
+            cursor = first - 1
+        return None
+
+    def _publish_rapid(self, rows, sequence, chunk, start, received, executed, uncertainty, context, ticket):
+        # 此处只证明有新输入，绝不把长条、双押或密集段冒充孤立单键。
+        previous = self._rapid_commit
+        self._rapid_commit = None
+        if (not isinstance(context, tuple) or not context or context[0] != self.run_id
+                or any(type(x) not in (int, float) or not math.isfinite(x)
+                       for x in (start, received, executed, uncertainty))
+                or not 0 <= uncertainty <= 1 or not 0 <= start <= received
+                or start > executed + uncertainty / 1000
+                or (self._random_great_guard_enabled and (
+                    self._guard_clock_error or not self._random_display_clear(rows)))
+                or any(row.get('intentional_random_great') or type(row.get('action_token')) is not int
+                       or row['action_token'] <= 0 for row in rows)):
+            self._rapid_generation += 1
+            return
+        if previous is not None and previous.context != context:
+            self._rapid_generation += 1
+        commit = RapidCommit(sequence, min(row['action_token'] for row in rows), chunk,
+            min(float(row['planned_engine_s']) for row in rows), start, received, context, self._rapid_generation,
+            ticket is not None and not ticket.passive_fast_pair and len(rows) == 1)
+        self._rapid_recent[sequence % len(self._rapid_recent)] = commit
+        self._rapid_commit = commit
 
     def publish_receipts(self, receipts, *, published_until_s=None, final_chunk=False):
         if published_until_s is not None:
@@ -426,6 +494,11 @@ class FeedbackTicketStream:
                     reason = "passive-pair-created" if passive_pair else "ticket-created"
                 else:
                     reason = "stride-skipped"
+        if self.rapid_enabled:
+            if not state.judgement_sequence:
+                self.rapid_start_s = actual_s
+            self._publish_rapid(judgements, sequence, chunk_sequence, input_start_lower_s, actual_s,
+                                execution_engine_s, execution_engine_uncertainty_ms, input_clock_context, ticket)
         self._record(reason, action_tokens=[int(row["action_token"]) for row in judgements],
                      actual_s=actual_s, judgement_sequence=sequence)
         self._publish(ticket, sequence, actual_s, uncertainty)
