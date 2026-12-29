@@ -32,7 +32,8 @@ def test_release_launcher_generates_machine_local_paths_at_first_run():
 
     assert "interface.template.json" in launcher
     assert "$interface.agent.child_exec = $python.Replace" in launcher
-    assert "$interface.agent.child_args" in launcher
+    assert "$interface.agent.child_args[0] = $agent.Replace" in launcher
+    assert "$interface.agent.child_args =" not in launcher
     assert "profile-manager.json" in launcher
     assert "MAABANGDREAM_MFA_SESSION_ID" in launcher
     assert "$env:MAABANGDREAM_MFA_ROOT = $packageRoot" in launcher

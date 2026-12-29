@@ -119,7 +119,8 @@ $interface = Get-Content `
     -Encoding utf8 | ConvertFrom-Json
 $interface.resource[0].path = @('./resource')
 $interface.agent.child_exec = $python.Replace('\', '/')
-$interface.agent.child_args = @($agent.Replace('\', '/'))
+# 只替换脚本路径，保留随版本发布的演出参数，避免首次启动或升级时丢失。
+$interface.agent.child_args[0] = $agent.Replace('\', '/')
 $interfaceJson = $interface | ConvertTo-Json -Depth 100
 [System.IO.File]::WriteAllText(
     $interfacePath,

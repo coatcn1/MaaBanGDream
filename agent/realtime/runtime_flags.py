@@ -39,11 +39,11 @@ _recovery_guard = False
 
 
 def configure_agent_runtime_flags(arguments: Sequence[str]) -> dict[str, bool]:
-    """配置已验收的补偿和本次进程显式启用的开发候选。"""
+    """配置时序补偿和当前启动入口传入的演出选项。"""
 
     global _native_timing_trial_enabled, _visual_observe_only, _visual_joint, _visual_severe
     global _adaptive_random_great, _continuous_fast, _feedback_priority, _early_feedback, _recovery_guard
-    # 只接受开发启动器显式传参，避免正式进程继承调试环境或上次配置。
+    # 正式版从发布模板传参，开发版由启动脚本传参，不从上次运行继承。
     _visual_observe_only = VISUAL_OBSERVE_ONLY_ARG in arguments
     _visual_joint = not _visual_observe_only and VISUAL_JOINT_ARG in arguments
     _visual_severe = _visual_joint and VISUAL_SEVERE_ARG in arguments

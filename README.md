@@ -13,14 +13,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/coatcn1/MaaBanGDream/releases"><img src="https://img.shields.io/badge/Version-v1.5.7-ff6f9f" alt="Version"></a>
+  <a href="https://github.com/coatcn1/MaaBanGDream/releases"><img src="https://img.shields.io/badge/Version-v1.5.8-ff6f9f" alt="Version"></a>
   <img src="https://img.shields.io/badge/MaaFramework-5.10.2-4c8bf5" alt="MaaFramework">
   <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows11&logoColor=white" alt="Windows">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-6f42c1" alt="License"></a>
 </p>
 
-v1.5.7 新增返回大厅，改进登录恢复和交换所抽箱，支持自动清理演出日志与高分辨率演奏试用。更新内容见[发行说明](docs/release-notes-v1.5.7.md)，开发变更见 [CHANGELOG](CHANGELOG.md)。
+v1.5.8 改进 Native 连续演出纠偏和协力随机 GREAT，修复升级时的配置保存问题。更新内容见[发行说明](docs/release-notes-v1.5.8.md)，开发变更见 [CHANGELOG](CHANGELOG.md)。
 
 ## ✨ 功能
 
