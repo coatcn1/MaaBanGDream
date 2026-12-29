@@ -87,7 +87,6 @@ $captureDirectory = Join-Path $projectRoot 'screencap'
 # MFA 自身的 debug（maafw.log）由清理逻辑固定的 <DataRoot>\debug 目标覆盖。
 $maafwDebugDirectory = Join-Path $projectRoot 'debug'
 $mfaLogDirectory = Join-Path $MfaRoot 'logs'
-$instanceConfigDirectory = Join-Path $MfaRoot 'config\instances'
 $mfaStopStatusPatch = Join-Path $PSScriptRoot 'patch-mfa-stop-status.ps1'
 
 foreach ($required in ($mfaExe, $sourceInterface, $sourceResource, $python, $agent, $profileManager, $chartSync, $mfaStopStatusPatch)) {
@@ -382,27 +381,7 @@ $profileManagerJson = $profileManagerConfig | ConvertTo-Json -Depth 10
     [System.Text.UTF8Encoding]::new($false)
 )
 
-# MFA defaults to continuing the queue when a MaaFramework task fails. That
-# converts Tasker.Task.Failed into a misleading "all tasks completed" message.
-# Preserve the framework result so MFA uses its native failure log/toast path.
-if (Test-Path -LiteralPath $instanceConfigDirectory) {
-    Get-ChildItem -LiteralPath $instanceConfigDirectory -Filter '*.json' -File | ForEach-Object {
-        $instanceConfig = Get-Content -LiteralPath $_.FullName -Raw -Encoding utf8 | ConvertFrom-Json
-        $instanceConfig | Add-Member -NotePropertyName 'ContinueRunningWhenError' -NotePropertyValue $false -Force
-        # MaaTouch's injected events are silently ignored by the game's live
-        # screen on LDPlayer 9 after emulator restarts, while Minitouch stays
-        # reliable.  The ADB device probe resets InputMethods on every MFA
-        # start, so pin the input mode here (the UI setting overrides it).
-        $instanceConfig | Add-Member -NotePropertyName 'AdbControlInputType' -NotePropertyValue 'MinitouchAndAdbKey' -Force
-        $instanceJson = $instanceConfig | ConvertTo-Json -Depth 100
-        [System.IO.File]::WriteAllText(
-            $_.FullName,
-            $instanceJson,
-            [System.Text.UTF8Encoding]::new($false)
-        )
-    }
-}
-
+# 实例启动设置由定制 MFA 在成功加载后应用，启动器不再重写用户配置。
 # MFAAvalonia 2.12.0 checks a failed Maa job before its cancellation token.
 # With strict failure propagation enabled, that race reports a user stop as a
 # failure. Deploy the pinned one-line upstream-compatible status fix once.

@@ -51,6 +51,7 @@ $mfaLicense = Join-Path $MfaSourceRoot 'LICENSE'
 $performanceSettings = Join-Path `
     $MfaSourceRoot `
     'MFAAvalonia\Views\UserControls\Settings\PerformanceProfileSettingsUserControl.axaml'
+$instanceSource = Join-Path $MfaSourceRoot 'MFAAvalonia\Configuration\InstanceConfiguration.cs'
 $versionChecker = Join-Path `
     $MfaSourceRoot `
     'MFAAvalonia\Helper\VersionChecker.cs'
@@ -60,6 +61,7 @@ foreach ($required in @(
     $mfaLicense,
     $performanceSettings,
     $versionChecker,
+    $instanceSource,
     (Join-Path $projectRoot 'packaging\start-maabangdream.cmd'),
     (Join-Path $projectRoot 'docs\release-package.md'),
     (Join-Path $projectRoot $releaseNotesRelativePath),
@@ -81,6 +83,11 @@ if (-not (Select-String `
     -SimpleMatch 'SupportsSelectedResourceUpdateSource' `
     -Quiet)) {
     throw 'MFA source is missing the MaaBanGDream Mirror update guard.'
+}
+
+# 启动器不再直接修改实例文件，旧版 MFA 缺少对应的启动设置。
+if (-not (Select-String -LiteralPath $instanceSource -SimpleMatch 'ApplyStartupDefaults(' -Quiet)) {
+    throw 'MFA source is missing in-memory instance startup defaults.'
 }
 
 if (-not $AllowDirty) {

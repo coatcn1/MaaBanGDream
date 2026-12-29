@@ -34,12 +34,17 @@ def test_release_launcher_generates_machine_local_paths_at_first_run():
     assert "$interface.agent.child_exec = $python.Replace" in launcher
     assert "$interface.agent.child_args" in launcher
     assert "profile-manager.json" in launcher
-    assert "ContinueRunningWhenError" in launcher
-    assert "MinitouchAndAdbKey" in launcher
     assert "MAABANGDREAM_MFA_SESSION_ID" in launcher
     assert "$env:MAABANGDREAM_MFA_ROOT = $packageRoot" in launcher
     assert "OrderedStartupTrial" in launcher
     assert "MAABANGDREAM_ORDERED_STARTUP" in launcher
+
+
+def test_build_and_deploy_require_mfa_with_instance_startup_defaults():
+    for script in ("build-windows-release.ps1", "patch-mfa-stop-status.ps1"):
+        source = read(f"scripts/{script}")
+        assert r"MFAAvalonia\Configuration\InstanceConfiguration.cs" in source
+        assert "ApplyStartupDefaults(" in source
 
 
 def test_cache_cleanup_artifact_paths_match_custom_mfa_whitelist():
