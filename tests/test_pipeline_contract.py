@@ -60,9 +60,9 @@ def test_cooperative_config_delays_survive_real_maafw_option_overrides(tmp_path)
 
     pipeline = load(ROOT / "resource/pipeline/cooperative_live.json")
     interface = load(ROOT / "interface.json")
-    names = ["CooperativeLive", "CooperativeProcessConflictGuard", "CooperativeLiveStaminaRefillConfigure"]
+    names = ["CooperativeLive", "CooperativeLiveStaminaRefillConfigure"]
     names += [name for name, node in pipeline.items() if node.get("custom_action") == "CooperativeLiveConfigure"]
-    assert len(names) == 13
+    assert len(names) == 12
     for name in names:
         assert pipeline[name]["recognition"] == "DirectHit"
         assert pipeline[name]["pre_delay"] == pipeline[name]["post_delay"] == 0
@@ -109,8 +109,7 @@ def test_all_count_inputs_accept_zero_and_reject_out_of_range():
 def test_exchange_shop_is_independent_and_defaults_to_preview():
     interface = load(ROOT / "interface.json")
     nodes = load(ROOT / "resource/pipeline/exchange_shop.json")
-    assert nodes["ExchangeShop"]["next"] == ["ExchangeShopProcessConflictGuard"]
-    assert nodes["ExchangeShopProcessConflictGuard"]["custom_action"] == "ProcessConflictGuard"
+    assert nodes["ExchangeShop"]["next"] == ["ExchangeShopModeConfigure"]
     assert not any(node.get("custom_action") == "CommonRecover" for node in nodes.values())
     assert not any("Live" in target or "Home" in target or "Recover" in target
                    for node in nodes.values() for target in node.get("next", []))
@@ -203,7 +202,7 @@ def test_medley_pipeline_merges_options_and_defers_recovery_to_flow():
     pipeline = load(ROOT / "resource" / "pipeline" / "medley_live.json")
     options = interface["option"]
 
-    assert pipeline["MedleyProcessConflictGuard"]["next"] == ["MedleyLiveStaminaRefillConfigure"]
+    assert pipeline["MedleyLive"]["next"] == ["MedleyLiveStaminaRefillConfigure"]
     assert pipeline["MedleyLiveStaminaRefillConfigure"]["next"] == ["MedleyTourTypeConfigure"]
     assert "MedleyRecover" not in pipeline
     assert pipeline["MedleyTourTypeConfigure"]["next"] == [
@@ -514,7 +513,7 @@ def test_realtime_start_handles_optional_pre_live_settings_confirmation():
 
 def test_auto_live_entry_recovers_to_home_before_navigation():
     nodes = load(ROOT / "resource/pipeline/auto_live.json")
-    assert nodes["AutoLive"]["next"] == ["AutoLiveProcessConflictGuard"]
+    assert nodes["AutoLive"]["next"] == ["AutoLiveStaminaRefillConfigure"]
     assert nodes["AutoLiveRecover"]["next"] == ["AutoLiveRoundGate"]
     assert nodes["AutoLiveRoundGate"]["next"] == ["AutoLiveHomeLive"]
     recover = nodes["AutoLiveEnsureHome"]
@@ -737,7 +736,7 @@ def test_realtime_multi_live_contract_and_options():
         "RealtimeLiveCount", "RealtimeLiveDebug", "RealtimeLiveStaminaRefill",
     ]
     assert nodes["RealtimeMultiLive"]["next"] == [
-        "RealtimeLiveProcessConflictGuard"
+        "RealtimeLiveStaminaRefillConfigure"
     ]
     assert nodes["RealtimeLiveRecover"]["next"] == [
         "RealtimeLiveSpeedSettingsGate"
@@ -965,13 +964,7 @@ def test_continuous_realtime_live_returns_home_after_internal_result_navigation(
     assert task["option"] == [
         "ContinuousRealtimeDifficulty", "ContinuousRealtimeDebug", "ContinuousRealtimeLiveStaminaRefill",
     ]
-    assert nodes["ContinuousRealtimeLive"]["next"] == [
-        "ContinuousRealtimeProcessConflictGuard"
-    ]
-    assert nodes["ContinuousRealtimeProcessConflictGuard"]["custom_action"] == (
-        "ProcessConflictGuard"
-    )
-    assert nodes["ContinuousRealtimeProcessConflictGuard"]["next"] == ["ContinuousRealtimeLiveStaminaRefillConfigure"]
+    assert nodes["ContinuousRealtimeLive"]["next"] == ["ContinuousRealtimeLiveStaminaRefillConfigure"]
     assert nodes["ContinuousRealtimeLiveStaminaRefillConfigure"]["next"] == ["ContinuousRealtimeDifficultyConfigure"]
     difficulty_gate = nodes["ContinuousRealtimeDifficultyConfigure"]
     assert difficulty_gate["custom_action"] == "ContinuousRealtimeLiveConfigure"
@@ -1127,55 +1120,46 @@ def test_task_entries_bootstrap_before_round_execution():
         (
             "auto_live.json",
             "AutoLive",
-            "AutoLiveProcessConflictGuard",
             "AutoLiveRecover",
             "AutoLiveRoundGate",
         ),
         (
             "realtime_multi_live.json",
             "RealtimeMultiLive",
-            "RealtimeLiveProcessConflictGuard",
             "RealtimeLiveRecover",
             "RealtimeLiveSpeedSettingsGate",
         ),
         (
             "cooperative_live.json",
             "CooperativeLive",
-            "CooperativeProcessConflictGuard",
             "CooperativeRecover",
             "CooperativeEntryConfigure",
         ),
         (
             "realtime_calibration.json",
             "RealtimeCalibration",
-            "RealtimeCalibrationProcessConflictGuard",
             "RealtimeCalibrationRecover",
             "RealtimeCalibrationSpeedSettingsGate",
         ),
         (
             "challenge_live.json",
             "ChallengeLive",
-            "ChallengeProcessConflictGuard",
             "ChallengeRecover",
             "ChallengeSpeedSettingsGate",
         ),
     )
-    for filename, entry_name, guard_name, recover_name, gate_name in entries:
+    for filename, entry_name, recover_name, gate_name in entries:
         nodes = load(ROOT / "resource/pipeline" / filename)
         entry = nodes[entry_name]
-        assert entry["next"] == [guard_name]
-        guard = nodes[guard_name]
-        assert guard["custom_action"] == "ProcessConflictGuard"
         expected_next = recover_name or gate_name
         if entry_name == "ChallengeLive":
-            assert guard["next"] == [expected_next]
+            assert entry["next"] == [expected_next]
         else:
             mode = "RealtimeLive" if entry_name == "RealtimeMultiLive" else entry_name
             config = mode + "StaminaRefillConfigure"
-            assert guard["next"] == [config]
+            assert entry["next"] == [config]
             assert nodes[config]["custom_action"] == "StaminaRefillConfigure"
             assert nodes[config]["next"] == [expected_next]
-        assert guard["on_error"]
         if recover_name:
             recover = nodes[recover_name]
             assert recover["custom_action"] == "CommonRecover"
@@ -1184,17 +1168,14 @@ def test_task_entries_bootstrap_before_round_execution():
             assert recover["next"] == [gate_name]
 
 
-def test_process_conflict_focus_text_does_not_expose_program_identity():
-    for path in (
-        "auto_live.json", "realtime_multi_live.json",
-        "realtime_calibration.json", "challenge_live.json",
-    ):
-        serialized = json.dumps(
-            load(ROOT / "resource/pipeline" / path), ensure_ascii=False,
-        )
-        assert "ALAS" not in serialized
-        assert "AzurLaneAutoScript" not in serialized
-        assert "PID" not in serialized
+def test_task_pipelines_and_agent_do_not_register_external_process_checks():
+    for path in (ROOT / "resource/pipeline").glob("*.json"):
+        nodes = load(path)
+        assert all("ProcessConflictGuard" not in name for name in nodes)
+        assert all(node.get("custom_action") != "ProcessConflictGuard" for node in nodes.values())
+    source = (ROOT / "agent/server.py").read_text(encoding="utf-8")
+    assert "process_conflict_guard" not in source
+    assert not (ROOT / "agent/process_conflict_guard.py").exists()
 
 
 def test_formal_realtime_song_timeout_allows_long_music():

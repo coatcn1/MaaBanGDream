@@ -18,7 +18,7 @@ def test_gacha_pipeline_contract_and_templates_exist():
         )
     )
     assert pipeline["DailyFreeGacha"]["next"] == [
-        "DailyFreeGachaProcessConflictGuard",
+        "DailyFreeGachaRecover",
     ]
     run = pipeline["DailyFreeGachaRun"]
     assert run["custom_action"] == "DailyFreeGachaRun"

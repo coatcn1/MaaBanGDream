@@ -5,7 +5,7 @@
     "post_delay": 0,
     "action": "DoNothing",
     "next": [
-      "CooperativeProcessConflictGuard"
+      "CooperativeLiveStaminaRefillConfigure"
     ],
     "focus": {
       "Node.Action.Starting": {
@@ -21,19 +21,6 @@
         ]
       }
     }
-  },
-  "CooperativeProcessConflictGuard": {
-    "recognition": "DirectHit",
-    "pre_delay": 0,
-    "post_delay": 0,
-    "action": "Custom",
-    "custom_action": "ProcessConflictGuard",
-    "next": [
-      "CooperativeLiveStaminaRefillConfigure"
-    ],
-    "on_error": [
-      "CooperativeFailure"
-    ]
   },
   "CooperativeRecover": {
     "recognition": "DirectHit",

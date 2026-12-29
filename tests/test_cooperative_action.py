@@ -1329,7 +1329,7 @@ def test_cooperative_interface_exposes_requested_modes_and_five_difficulties():
 
 def test_cooperative_pipeline_is_one_round_and_backs_out_of_repeat_popup():
     nodes = load(ROOT / "resource" / "pipeline" / "cooperative_live.json")
-    assert nodes["CooperativeLive"]["next"] == ["CooperativeProcessConflictGuard"]
+    assert nodes["CooperativeLive"]["next"] == ["CooperativeLiveStaminaRefillConfigure"]
     assert nodes["CooperativeDisconnectJumpConfigure"]["next"] == [
         "CooperativeSpeedSettingsGate"
     ]

@@ -44,7 +44,7 @@ Windows 10/11 x64 完整运行包包含定制 MFAAvalonia、MaaFramework、Pytho
 
 ## 注意事项
 
-- MFA/MaaBanGDream 与 ALAS 等模拟器自动化工具不能同时运行。
+- 启动任务时不再扫描或结束第三方自动化进程。多个程序同时向同一模拟器发送输入仍可能互相干扰。
 - Profile 与分辨率、DPI、帧率、画质、流速和引擎绑定；改变任一设置后重新校准。Native 需在“演出设置”中显式启用。
 - 开发试验“开演顺序门控”默认关闭；`scripts\start-release.ps1 -OrderedStartupTrial` 仅对本次进程生效。
 

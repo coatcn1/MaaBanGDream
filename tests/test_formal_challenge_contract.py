@@ -109,9 +109,7 @@ def test_calibration_is_single_task_with_three_rehearsal_contract():
     task = next(task for task in interface["task"] if task["name"] == "RealtimeCalibration")
     assert task["entry"] == "RealtimeCalibration"
     nodes = load("resource/pipeline/realtime_calibration.json")
-    assert nodes["RealtimeCalibration"]["next"] == ["RealtimeCalibrationProcessConflictGuard"]
-    assert nodes["RealtimeCalibrationProcessConflictGuard"]["custom_action"] == "ProcessConflictGuard"
-    assert nodes["RealtimeCalibrationProcessConflictGuard"]["next"] == ["RealtimeCalibrationStaminaRefillConfigure"]
+    assert nodes["RealtimeCalibration"]["next"] == ["RealtimeCalibrationStaminaRefillConfigure"]
     configure = nodes["RealtimeCalibrationStaminaRefillConfigure"]
     assert configure["custom_action"] == "StaminaRefillConfigure"
     assert configure["custom_action_param"]["stamina_refill_enabled"] is False

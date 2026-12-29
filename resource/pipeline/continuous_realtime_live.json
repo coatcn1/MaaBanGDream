@@ -3,18 +3,7 @@
     "recognition": "DirectHit",
     "action": "DoNothing",
     "next": [
-      "ContinuousRealtimeProcessConflictGuard"
-    ]
-  },
-  "ContinuousRealtimeProcessConflictGuard": {
-    "recognition": "DirectHit",
-    "action": "Custom",
-    "custom_action": "ProcessConflictGuard",
-    "next": [
       "ContinuousRealtimeLiveStaminaRefillConfigure"
-    ],
-    "on_error": [
-      "ContinuousRealtimeFailure"
     ]
   },
   "ContinuousRealtimeDifficultyConfigure": {

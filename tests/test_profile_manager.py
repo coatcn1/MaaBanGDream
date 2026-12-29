@@ -165,7 +165,6 @@ def test_selection_state_is_written_atomically(tmp_path):
         "version": 1,
         "pinned": {"Easy": path.name},
         "runtime_options": {
-            "skip_process_conflict_cleanup": False,
             "skip_result_check": False,
             "live_boost_settings_enabled": True,
             "live_boost_target": 3,
@@ -209,7 +208,6 @@ def test_runtime_options_default_and_atomic_update_do_not_invalidate_profile(tmp
         root=tmp_path,
     )
     assert listed["runtime_options"] == {
-        "skip_process_conflict_cleanup": False,
         "skip_result_check": False,
         "live_boost_settings_enabled": True,
         "live_boost_target": 3,
